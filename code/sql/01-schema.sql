@@ -53,7 +53,7 @@ CREATE TABLE `lc_dept` (
 -- -------------------------------------------------------------
 DROP TABLE IF EXISTS `lc_user`;
 CREATE TABLE `lc_user` (
-  `id`            bigint       NOT NULL COMMENT '用户ID',
+  `id`            bigint       NOT NULL AUTO_INCREMENT COMMENT '用户ID',
   `tenant_id`     bigint       NOT NULL COMMENT '租户ID',
   `dept_id`       bigint       DEFAULT NULL COMMENT '部门ID',
   `username`      varchar(64)  NOT NULL COMMENT '登录账号',

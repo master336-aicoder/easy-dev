@@ -1,4 +1,4 @@
-import http from './request'
+import { api } from './request'
 
 export interface UserProfile {
   id: number
@@ -17,13 +17,13 @@ export interface LoginResult {
 }
 
 export function login(username: string, password: string): Promise<LoginResult> {
-  return http.post('/auth/login', { username, password })
+  return api.post<LoginResult>('/auth/login', { username, password })
 }
 
 export function logout(): Promise<void> {
-  return http.post('/auth/logout')
+  return api.post<void>('/auth/logout')
 }
 
 export function profile(): Promise<UserProfile> {
-  return http.get('/auth/profile')
+  return api.get<UserProfile>('/auth/profile')
 }

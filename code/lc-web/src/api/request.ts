@@ -62,3 +62,19 @@ http.interceptors.response.use(
 )
 
 export default http
+
+/** 拦截器已把响应解包为业务数据，这里用显式泛型修正类型。 */
+export const api = {
+  get<T>(url: string, config?: Record<string, unknown>): Promise<T> {
+    return http.get(url, config) as unknown as Promise<T>
+  },
+  post<T>(url: string, data?: unknown, config?: Record<string, unknown>): Promise<T> {
+    return http.post(url, data, config) as unknown as Promise<T>
+  },
+  put<T>(url: string, data?: unknown, config?: Record<string, unknown>): Promise<T> {
+    return http.put(url, data, config) as unknown as Promise<T>
+  },
+  delete<T>(url: string, config?: Record<string, unknown>): Promise<T> {
+    return http.delete(url, config) as unknown as Promise<T>
+  }
+}

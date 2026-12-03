@@ -1,4 +1,4 @@
-import http from './request'
+import { api } from './request'
 
 export interface MenuNode {
   id: number
@@ -12,5 +12,5 @@ export interface MenuNode {
 }
 
 export function fetchMenuTree(): Promise<MenuNode[]> {
-  return http.get('/base/menu/tree')
+  return api.get<MenuNode[]>('/base/menu/tree')
 }
