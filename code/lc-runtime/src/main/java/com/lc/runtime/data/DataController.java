@@ -29,8 +29,10 @@ public class DataController {
     public R<PageResult<Map<String, Object>>> page(@PathVariable("entityId") Long entityId,
                                                    @RequestParam(value = "page", defaultValue = "1") int page,
                                                    @RequestParam(value = "size", defaultValue = "20") int size,
-                                                   @RequestParam(value = "keyword", required = false) String keyword) {
-        return R.ok(dataService.page(entityId, page, size, keyword));
+                                                   @RequestParam(value = "keyword", required = false) String keyword,
+                                                   @RequestParam(value = "sortField", required = false) String sortField,
+                                                   @RequestParam(value = "sortOrder", required = false) String sortOrder) {
+        return R.ok(dataService.page(entityId, page, size, keyword, sortField, sortOrder));
     }
 
     @GetMapping("/{entityId}/{id}")

@@ -5,8 +5,12 @@
         <el-select v-model="appId" placeholder="选择应用" style="width: 220px" @change="onAppChange">
           <el-option v-for="a in apps" :key="a.id" :label="a.name" :value="a.id" />
         </el-select>
-        <el-select v-model="entityId" placeholder="选择实体" style="width: 240px" :disabled="!appId" @change="loadSchemaThenData">
+        <el-select v-model="entityId" placeholder="选择实体" style="width: 240px" :disabled="!appId" @change="onEntityChange">
           <el-option v-for="e in entities" :key="e.id" :label="`${e.name}（${e.code}）`" :value="e.id" />
+        </el-select>
+        <el-select v-model="viewId" placeholder="选择视图" style="width: 200px" :disabled="!entityId" @change="onViewChange">
+          <el-option label="默认（按实体字段）" :value="0" />
+          <el-option v-for="v in views" :key="v.id" :label="v.isDefault === 1 ? `${v.name}（默认）` : v.name" :value="v.id" />
         </el-select>
         <el-input v-model="keyword" placeholder="按文本字段搜索" clearable style="width: 220px" @keyup.enter="loadData(1)" />
         <el-button type="primary" @click="loadData(1)">查询</el-button>
@@ -22,14 +26,15 @@
       <el-table v-loading="loading" :data="rows" border stripe size="default">
         <el-table-column prop="id" label="主键" width="190" show-overflow-tooltip />
         <el-table-column
-          v-for="f in displayFields"
-          :key="f.code"
-          :prop="f.code"
-          :label="f.name"
-          min-width="140"
+          v-for="f in displayColumns"
+          :key="f.field"
+          :prop="f.field"
+          :label="f.label"
+          :width="f.width"
+          :min-width="f.width ? undefined : 140"
           show-overflow-tooltip
         >
-          <template #default="{ row }">{{ display(f, row[f.code]) }}</template>
+          <template #default="{ row }">{{ display(f, row[f.field]) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
@@ -73,6 +78,7 @@ import { fetchApps } from '@/api/app'
 import { fetchEntities, fetchEntity, type EntityRow, type FieldItem } from '@/api/entity'
 import { fetchDictItems } from '@/api/dict'
 import { fetchForms, fetchFormSchema, type FormRow } from '@/api/form'
+import { fetchView, fetchViews, type ViewConfig, type ViewRow } from '@/api/view'
 import { createData, deleteData, fetchDataDetail, fetchDataList, updateData } from '@/api/runtime'
 
 interface AppRow { id: number; name: string }
@@ -91,6 +97,10 @@ const size = ref(20)
 const keyword = ref('')
 const loading = ref(false)
 
+const views = ref<ViewRow[]>([])
+const viewId = ref<number>(0)
+const viewConfig = ref<ViewConfig | null>(null)
+
 const createSchema = ref<unknown>(null)
 const editSchema = ref<unknown>(null)
 const dialogSchema = ref<unknown>(null)
@@ -100,12 +110,42 @@ const editingId = ref<string | number | null>(null)
 const formModel = ref<Record<string, unknown>>({})
 const rendererRef = ref<InstanceType<typeof FormRenderer> | null>(null)
 
-const displayFields = computed<FieldItem[]>(() => {
+interface DisplayColumn {
+  field: string
+  label: string
+  width?: number
+  dataType?: string
+  dictCode?: string
+}
+
+/** 有视图配置时按视图列渲染，否则回退到实体前 6 个字段。 */
+const displayColumns = computed<DisplayColumn[]>(() => {
   const fields = entity.value?.fields ?? []
-  return fields.filter(f => f.code !== 'id').slice(0, 6)
+  const byCode = new Map(fields.map(f => [f.code, f]))
+  const cfg = viewConfig.value
+  if (cfg && Array.isArray(cfg.columns) && cfg.columns.length) {
+    return cfg.columns
+      .filter(c => c.visible !== false && c.field !== 'id')
+      .map(c => {
+        const meta = byCode.get(c.field)
+        return {
+          field: c.field,
+          label: c.label || meta?.name || c.field,
+          width: c.width,
+          dataType: meta?.dataType,
+          dictCode: meta?.dictCode
+        }
+      })
+  }
+  return fields.filter(f => f.code !== 'id').slice(0, 6).map(f => ({
+    field: f.code,
+    label: f.name,
+    dataType: f.dataType,
+    dictCode: f.dictCode
+  }))
 })
 
-function display(field: FieldItem, value: unknown): string {
+function display(field: DisplayColumn, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'
   if (field.dataType === 'BOOL') return value === 1 || value === true ? '是' : '否'
   if (field.dataType === 'DICT' && field.dictCode) {
@@ -129,17 +169,60 @@ async function onAppChange() {
   rows.value = []
   total.value = 0
   createSchema.value = null
+  views.value = []
+  viewId.value = 0
+  viewConfig.value = null
   if (!appId.value) return
   entities.value = await fetchEntities(appId.value)
   if (entities.value.length) {
     entityId.value = entities.value[0].id
-    await loadSchemaThenData()
+    await onEntityChange()
   }
 }
 
-async function loadSchemaThenData() {
+async function onEntityChange() {
+  viewId.value = 0
+  viewConfig.value = null
   await loadEntity()
   await loadSchemas()
+  await loadViews()
+  await loadData(1)
+}
+
+/** 加载实体视图，自动选中默认视图（有默认视图时用它的列配置）。 */
+async function loadViews() {
+  views.value = []
+  if (!entityId.value) return
+  try {
+    views.value = await fetchViews(entityId.value)
+  } catch (e) {
+    views.value = []
+  }
+  const def = views.value.find(v => v.isDefault === 1 && v.status === 1)
+  if (def) {
+    viewId.value = def.id
+    await applyViewConfig(def.id)
+  }
+}
+
+async function applyViewConfig(id: number) {
+  if (!id) {
+    viewConfig.value = null
+    size.value = 20
+    return
+  }
+  try {
+    const detail = await fetchView(id)
+    const cfg = detail.configJson ? (JSON.parse(detail.configJson) as ViewConfig) : null
+    viewConfig.value = cfg
+    if (cfg?.pageSize && cfg.pageSize >= 5) size.value = cfg.pageSize
+  } catch (e) {
+    viewConfig.value = null
+  }
+}
+
+async function onViewChange() {
+  await applyViewConfig(viewId.value)
   await loadData(1)
 }
 
@@ -189,7 +272,14 @@ async function loadData(target?: number) {
   if (target) page.value = target
   loading.value = true
   try {
-    const data = await fetchDataList(entityId.value, { page: page.value, size: size.value, keyword: keyword.value })
+    const data = await fetchDataList(entityId.value, {
+      page: page.value,
+      size: size.value,
+      keyword: keyword.value,
+      ...(viewConfig.value?.sort?.field
+        ? { sortField: viewConfig.value.sort.field, sortOrder: (viewConfig.value.sort.order === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc' }
+        : {})
+    })
     rows.value = data.rows
     total.value = data.total
   } finally {

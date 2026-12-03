@@ -11,6 +11,8 @@ export interface PageQuery {
   page?: number
   size?: number
   keyword?: string
+  sortField?: string
+  sortOrder?: 'asc' | 'desc'
 }
 
 export function fetchDataList(entityId: number, query: PageQuery = {}): Promise<DataPage> {
@@ -18,7 +20,8 @@ export function fetchDataList(entityId: number, query: PageQuery = {}): Promise<
     params: {
       page: query.page ?? 1,
       size: query.size ?? 20,
-      ...(query.keyword ? { keyword: query.keyword } : {})
+      ...(query.keyword ? { keyword: query.keyword } : {}),
+      ...(query.sortField ? { sortField: query.sortField, sortOrder: query.sortOrder ?? 'asc' } : {})
     }
   })
 }

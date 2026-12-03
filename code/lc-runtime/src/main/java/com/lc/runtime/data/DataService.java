@@ -67,7 +67,8 @@ public class DataService {
         return new Ctx(entity, table, fields, byCode);
     }
 
-    public PageResult<Map<String, Object>> page(Long entityId, int page, int size, String keyword) {
+    public PageResult<Map<String, Object>> page(Long entityId, int page, int size, String keyword,
+                                               String sortField, String sortOrder) {
         Ctx ctx = context(entityId);
         Long tenantId = UserContext.tenantId();
         int p = Math.max(page, 1);
@@ -99,8 +100,32 @@ public class DataService {
         pageArgs.add(offset);
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT " + selectColumns(ctx) + " FROM " + ctx.table() + where
-                        + " ORDER BY id DESC LIMIT ? OFFSET ?", pageArgs.toArray());
+                        + " ORDER BY " + orderBy(ctx, sortField, sortOrder) + " LIMIT ? OFFSET ?", pageArgs.toArray());
         return PageResult.of(total == null ? 0L : total, p, s, rows);
+    }
+
+    /**
+     * 排序子句：只允许 id 或实体已定义字段，方向只允许 asc/desc，
+     * 非法值直接忽略回落 id DESC，绝不把外部字符串拼进 SQL。
+     */
+    private String orderBy(Ctx ctx, String sortField, String sortOrder) {
+        String field = sortField == null ? "" : sortField.trim();
+        String dir = "desc".equalsIgnoreCase(sortOrder == null ? "" : sortOrder.trim()) ? "DESC" : "ASC";
+        if (field.isEmpty()) {
+            return "id DESC";
+        }
+        if ("id".equalsIgnoreCase(field)) {
+            return "id " + dir;
+        }
+        FieldMeta meta = ctx.byCode().get(field.toLowerCase());
+        if (meta == null) {
+            return "id DESC";
+        }
+        String column = columnOf(meta);
+        if (!COLUMN_PATTERN.matcher(column).matches()) {
+            return "id DESC";
+        }
+        return column + " " + dir;
     }
 
     public Map<String, Object> detail(Long entityId, Long id) {
