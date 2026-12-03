@@ -1,0 +1,328 @@
+package com.lc.model.form;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lc.common.api.ErrorCode;
+import com.lc.common.context.UserContext;
+import com.lc.common.exception.BizException;
+import com.lc.model.entity.EntityMapper;
+import com.lc.model.entity.EntityRow;
+import com.lc.model.entity.FieldRow;
+import com.lc.model.security.AdminGuard;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/** 表单设计：FormSchema 的增删改查与元数据一致性校验。 */
+@Service
+public class FormService {
+
+    private static final Pattern CODE_PATTERN = Pattern.compile("^[a-z][a-z0-9_]{1,40}$");
+    private static final Set<String> MODES = Set.of("CREATE", "EDIT", "VIEW");
+
+    private final FormMapper formMapper;
+    private final EntityMapper entityMapper;
+    private final AdminGuard adminGuard;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public FormService(FormMapper formMapper, EntityMapper entityMapper, AdminGuard adminGuard) {
+        this.formMapper = formMapper;
+        this.entityMapper = entityMapper;
+        this.adminGuard = adminGuard;
+    }
+
+    /** 表单详情：行信息 + schema。 */
+    public record FormDetail(FormRow form, String schemaJson) {
+    }
+
+    public record FormForm(String code, String name, String mode, String schemaJson) {
+    }
+
+    public List<FormRow> list(Long entityId, String keyword) {
+        Long tenantId = UserContext.tenantId();
+        requireEntity(tenantId, entityId);
+        return formMapper.list(tenantId, entityId, keyword == null ? null : keyword.trim());
+    }
+
+    public FormDetail detail(Long id) {
+        Long tenantId = UserContext.tenantId();
+        FormRow row = formMapper.findById(tenantId, id);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
+        }
+        return new FormDetail(row, formMapper.findSchema(tenantId, id));
+    }
+
+    /** 渲染取 schema：停用表单不可用。 */
+    public String schema(Long id) {
+        Long tenantId = UserContext.tenantId();
+        FormRow row = formMapper.findById(tenantId, id);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
+        }
+        if (row.status() != null && row.status() == 0) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "表单已停用");
+        }
+        String json = formMapper.findSchema(tenantId, id);
+        return json == null ? "" : json;
+    }
+
+    @Transactional
+    public Long create(Long entityId, FormForm form) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        EntityRow entity = requireEntity(tenantId, entityId);
+
+        String code = normalizeCode(form.code());
+        String mode = normalizeMode(form.mode());
+        if (formMapper.countByCode(tenantId, entityId, code) > 0) {
+            throw new BizException(ErrorCode.DATA_DUPLICATED, "表单编码重复：" + code);
+        }
+
+        String schema = form.schemaJson();
+        if (schema == null || schema.isBlank()) {
+            schema = buildDefaultSchema(entity, entityMapper.listFields(entityId));
+        } else {
+            validateSchema(entityId, schema);
+        }
+
+        FormCommand cmd = new FormCommand();
+        cmd.setTenantId(tenantId);
+        cmd.setAppId(entity.appId());
+        cmd.setEntityId(entityId);
+        cmd.setCode(code);
+        cmd.setName(requireName(form.name()));
+        cmd.setMode(mode);
+        cmd.setSchemaJson(schema);
+        cmd.setStatus(1);
+        cmd.setCreatedBy(userId);
+        cmd.setUpdatedBy(userId);
+        formMapper.insert(cmd);
+        return cmd.getId();
+    }
+
+    @Transactional
+    public void update(Long id, FormForm form) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        FormRow row = formMapper.findById(tenantId, id);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
+        }
+        String schema = form.schemaJson();
+        if (schema != null && !schema.isBlank()) {
+            validateSchema(row.entityId(), schema);
+        }
+        FormCommand cmd = new FormCommand();
+        cmd.setTenantId(tenantId);
+        cmd.setId(id);
+        cmd.setName(requireName(form.name()));
+        cmd.setMode(normalizeMode(form.mode()));
+        cmd.setSchemaJson(schema == null || schema.isBlank() ? formMapper.findSchema(tenantId, id) : schema);
+        cmd.setUpdatedBy(userId);
+        formMapper.update(cmd);
+    }
+
+    public void updateStatus(Long id, Integer status) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        if (status == null || (status != 0 && status != 1)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "状态只能是 0 或 1");
+        }
+        if (formMapper.findById(tenantId, id) == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
+        }
+        formMapper.updateStatus(tenantId, id, status, userId);
+    }
+
+    public void delete(Long id) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        if (formMapper.findById(tenantId, id) == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
+        }
+        formMapper.logicDelete(tenantId, id, userId);
+    }
+
+    /** 按实体字段生成默认 schema：每个字段一行两列，类型映射到组件。 */
+    public String buildDefaultSchema(EntityRow entity, List<FieldRow> fields) {
+        ObjectNode root = objectMapper.createObjectNode();
+        root.put("schemaVersion", "1.0");
+        root.put("formId", 0);
+        root.put("code", entity.code());
+        root.put("entityId", entity.id());
+        ObjectNode layout = root.putObject("layout");
+        layout.put("type", "grid");
+        layout.put("gutter", 16);
+        layout.put("labelWidth", 120);
+        layout.put("labelPosition", "right");
+
+        ArrayNode children = root.putArray("children");
+        ObjectNode group = objectMapper.createObjectNode();
+        group.put("type", "group");
+        group.put("title", "基本信息");
+        group.put("collapsed", false);
+        ArrayNode groupChildren = group.putArray("children");
+
+        for (FieldRow f : fields) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("type", componentOf(f.getDataType()));
+            node.put("field", f.getCode());
+            node.put("label", f.getName());
+            node.put("span", 12);
+            ObjectNode props = node.putObject("props");
+            props.put("placeholder", "请输入" + f.getName());
+            if (f.getLength() != null && f.getLength() > 0) {
+                props.put("maxlength", f.getLength());
+            }
+            if (f.getDictCode() != null && !f.getDictCode().isBlank()) {
+                props.put("dictCode", f.getDictCode());
+            }
+            ArrayNode validate = node.putArray("validate");
+            ObjectNode rule = objectMapper.createObjectNode();
+            rule.put("required", f.getRequired() != null && f.getRequired() == 1);
+            rule.put("message", f.getName() + (f.getRequired() != null && f.getRequired() == 1 ? "不能为空" : "格式不正确"));
+            validate.add(rule);
+            groupChildren.add(node);
+        }
+        children.add(group);
+        root.putArray("rules");
+        return root.toString();
+    }
+
+    /** 校验 schema 与实体字段一致：字段必须存在、span 1~24、节点类型非空。 */
+    public void validateSchema(Long entityId, String schemaJson) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(schemaJson);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单 JSON 格式错误");
+        }
+        if (root == null || !root.isObject()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单结构必须是 JSON 对象");
+        }
+        List<FieldRow> fields = entityMapper.listFields(entityId);
+        Map<String, FieldRow> byCode = new HashMap<>();
+        for (FieldRow f : fields) {
+            byCode.put(f.getCode(), f);
+        }
+        List<String> errors = new ArrayList<>();
+        JsonNode children = root.get("children");
+        if (children == null || !children.isArray()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单缺少 children 数组");
+        }
+        walk(children, byCode, errors);
+        if (!errors.isEmpty()) {
+            String msg = errors.stream().limit(5).collect(Collectors.joining("；"));
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单配置校验失败：" + msg
+                    + (errors.size() > 5 ? " 等 " + errors.size() + " 处" : ""));
+        }
+    }
+
+    private void walk(JsonNode nodes, Map<String, FieldRow> byCode, List<String> errors) {
+        for (JsonNode node : nodes) {
+            String type = node.path("type").asText("");
+            if (type.isBlank()) {
+                errors.add("存在缺少 type 的节点");
+            }
+            String field = node.path("field").asText("");
+            if (!field.isBlank()) {
+                FieldRow f = byCode.get(field);
+                if (f == null) {
+                    errors.add("字段 " + field + " 不在实体中");
+                } else {
+                    String expected = componentOf(f.getDataType());
+                    if (!type.equals(expected) && !"subtable".equals(type)) {
+                        errors.add("字段 " + field + " 组件类型应为 " + expected + "，实际 " + type);
+                    }
+                }
+            }
+            if (node.has("span")) {
+                int span = node.path("span").asInt(0);
+                if (span < 1 || span > 24) {
+                    errors.add("字段 " + (field.isBlank() ? type : field) + " 的 span 必须在 1~24");
+                }
+            }
+            JsonNode sub = node.get("children");
+            if (sub != null && sub.isArray()) {
+                walk(sub, byCode, errors);
+            }
+        }
+    }
+
+    /** 字段类型到组件类型的映射（与前端 FormRenderer 保持一致）。 */
+    public static String componentOf(String dataType) {
+        String type = dataType == null ? "STRING" : dataType.toUpperCase();
+        switch (type) {
+            case "TEXT":
+                return "textarea";
+            case "INT":
+            case "BIGINT":
+                return "number";
+            case "DECIMAL":
+                return "amount";
+            case "BOOL":
+                return "switch";
+            case "DATE":
+                return "date";
+            case "DATETIME":
+                return "datetime";
+            case "DICT":
+            case "REF":
+                return "select";
+            default:
+                return "input";
+        }
+    }
+
+    private EntityRow requireEntity(Long tenantId, Long entityId) {
+        if (entityId == null || entityId <= 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请指定实体");
+        }
+        EntityRow entity = entityMapper.findById(tenantId, entityId);
+        if (entity == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "实体不存在");
+        }
+        return entity;
+    }
+
+    private String normalizeCode(String code) {
+        String value = code == null ? "" : code.trim();
+        if (!CODE_PATTERN.matcher(value).matches()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单编码需小写字母开头，2~41 位字母数字下划线");
+        }
+        return value;
+    }
+
+    private String requireName(String name) {
+        String value = name == null ? "" : name.trim();
+        if (value.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请填写表单名称");
+        }
+        if (value.length() > 128) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单名称不能超过 128 字");
+        }
+        return value;
+    }
+
+    private String normalizeMode(String mode) {
+        String value = mode == null || mode.isBlank() ? "CREATE" : mode.trim().toUpperCase();
+        if (!MODES.contains(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "表单模式只能是 CREATE / EDIT / VIEW");
+        }
+        return value;
+    }
+}
