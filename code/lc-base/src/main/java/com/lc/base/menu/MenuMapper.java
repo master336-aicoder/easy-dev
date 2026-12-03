@@ -25,4 +25,13 @@ public interface MenuMapper {
              ORDER BY m.sort, m.id
             """)
     List<MenuRow> selectByUser(@Param("userId") Long userId, @Param("tenantId") Long tenantId);
+
+    /** 全部菜单（含目录/页面/按钮），供角色授权勾选。 */
+    @Select("""
+            SELECT id, parent_id, code, name, type, path, icon, sort
+              FROM lc_menu
+             WHERE tenant_id = #{tenantId} AND status = 1
+             ORDER BY sort, id
+            """)
+    List<MenuRow> selectAll(@Param("tenantId") Long tenantId);
 }

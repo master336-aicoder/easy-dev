@@ -1,50 +1,60 @@
 package com.lc.base.dept;
 
 import com.lc.common.api.R;
-import com.lc.common.context.UserContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
-/** 部门查询。M1 只读，维护能力随组织架构页面一起提供。 */
+/** 组织架构：部门树查询与维护。 */
 @RestController
 @RequestMapping("/api/base/dept")
 public class DeptController {
 
-    private final DeptMapper deptMapper;
+    private final DeptService deptService;
 
-    public DeptController(DeptMapper deptMapper) {
-        this.deptMapper = deptMapper;
+    public DeptController(DeptService deptService) {
+        this.deptService = deptService;
     }
 
     @GetMapping("/tree")
-    public R<List<DeptNode>> tree() {
-        Long tenantId = UserContext.tenantId();
-        List<DeptRow> rows = deptMapper.listByTenant(tenantId);
-
-        Map<Long, DeptNode> index = new LinkedHashMap<>();
-        for (DeptRow row : rows) {
-            index.put(row.id(), new DeptNode(row.id(), row.name(), row.code(), row.parentId(), new ArrayList<>()));
-        }
-
-        List<DeptNode> roots = new ArrayList<>();
-        for (DeptRow row : rows) {
-            DeptNode node = index.get(row.id());
-            DeptNode parent = row.parentId() == null ? null : index.get(row.parentId());
-            if (parent != null) {
-                parent.children().add(node);
-            } else {
-                roots.add(node);
-            }
-        }
-        return R.ok(roots);
+    public R<List<DeptService.DeptNode>> tree() {
+        return R.ok(deptService.tree());
     }
 
-    public record DeptNode(Long id, String name, String code, Long parentId, List<DeptNode> children) {
+    @PostMapping
+    public R<Long> create(@Valid @RequestBody DeptRequest req) {
+        return R.ok(deptService.create(new DeptService.DeptCommand(
+                req.code().trim(), req.name().trim(), req.parentId(), req.leader(), req.sort())));
+    }
+
+    @PutMapping("/{id}")
+    public R<Void> update(@PathVariable("id") Long id, @Valid @RequestBody DeptRequest req) {
+        deptService.update(id, new DeptService.DeptCommand(
+                req.code().trim(), req.name().trim(), req.parentId(), req.leader(), req.sort()));
+        return R.ok();
+    }
+
+    @DeleteMapping("/{id}")
+    public R<Void> delete(@PathVariable("id") Long id) {
+        deptService.delete(id);
+        return R.ok();
+    }
+
+    public record DeptRequest(
+            @NotBlank(message = "部门编码不能为空") @Size(max = 50) String code,
+            @NotBlank(message = "部门名称不能为空") @Size(max = 50) String name,
+            Long parentId,
+            @Size(max = 50) String leader,
+            Integer sort) {
     }
 }

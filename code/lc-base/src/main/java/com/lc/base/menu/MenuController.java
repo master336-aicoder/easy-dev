@@ -24,4 +24,10 @@ public class MenuController {
         UserContext.LoginUser user = UserContext.require();
         return R.ok(menuService.treeByUser(user.userId(), user.tenantId()));
     }
+
+    /** 全部菜单树（含按钮），角色授权勾选用。 */
+    @GetMapping("/all")
+    public R<List<MenuNode>> all() {
+        return R.ok(menuService.treeAll(UserContext.tenantId()));
+    }
 }

@@ -43,4 +43,30 @@ public class MenuService {
         }
         return roots;
     }
+
+    /** 全部菜单树（含按钮），供角色授权勾选。 */
+    public List<MenuNode> treeAll(Long tenantId) {
+        return buildTree(menuMapper.selectAll(tenantId));
+    }
+
+    private List<MenuNode> buildTree(List<MenuRow> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, MenuNode> index = new LinkedHashMap<>();
+        for (MenuRow row : rows) {
+            index.put(row.id(), row.toNode());
+        }
+        List<MenuNode> roots = new ArrayList<>();
+        for (MenuRow row : rows) {
+            MenuNode node = index.get(row.id());
+            MenuNode parent = row.parentId() == null ? null : index.get(row.parentId());
+            if (parent != null) {
+                parent.add(node);
+            } else {
+                roots.add(node);
+            }
+        }
+        return roots;
+    }
 }

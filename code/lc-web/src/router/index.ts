@@ -24,10 +24,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'design/page', name: 'DesignPage', component: () => import('@/views/Placeholder.vue'), meta: { title: '页面设计' } },
       { path: 'design/flow', name: 'DesignFlow', component: () => import('@/views/Placeholder.vue'), meta: { title: '流程设计' } },
       { path: 'report/board', name: 'ReportBoard', component: () => import('@/views/Placeholder.vue'), meta: { title: '我的看板' } },
-      { path: 'admin/org', name: 'AdminOrg', component: () => import('@/views/Placeholder.vue'), meta: { title: '组织架构' } },
+      { path: 'admin/org', name: 'AdminOrg', component: () => import('@/views/admin/Dept.vue'), meta: { title: '组织架构' } },
       { path: 'admin/user', name: 'AdminUser', component: () => import('@/views/admin/User.vue'), meta: { title: '用户管理' } },
-      { path: 'admin/role', name: 'AdminRole', component: () => import('@/views/Placeholder.vue'), meta: { title: '角色权限' } },
-      { path: 'admin/dict', name: 'AdminDict', component: () => import('@/views/Placeholder.vue'), meta: { title: '数据字典' } },
+      { path: 'admin/role', name: 'AdminRole', component: () => import('@/views/admin/Role.vue'), meta: { title: '角色权限' } },
+      { path: 'admin/dict', name: 'AdminDict', component: () => import('@/views/admin/Dict.vue'), meta: { title: '数据字典' } },
       { path: 'admin/log', name: 'AdminLog', component: () => import('@/views/Placeholder.vue'), meta: { title: '操作日志' } }
     ]
   },

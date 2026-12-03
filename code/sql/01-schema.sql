@@ -33,7 +33,7 @@ CREATE TABLE `lc_tenant` (
 -- -------------------------------------------------------------
 DROP TABLE IF EXISTS `lc_dept`;
 CREATE TABLE `lc_dept` (
-  `id`         bigint       NOT NULL COMMENT '部门ID',
+  `id`         bigint       NOT NULL AUTO_INCREMENT COMMENT '部门ID',
   `tenant_id`  bigint       NOT NULL COMMENT '租户ID',
   `parent_id`  bigint       NOT NULL DEFAULT 0 COMMENT '上级部门，0为根',
   `code`       varchar(64)  NOT NULL COMMENT '部门编码',
@@ -77,7 +77,7 @@ CREATE TABLE `lc_user` (
 -- -------------------------------------------------------------
 DROP TABLE IF EXISTS `lc_role`;
 CREATE TABLE `lc_role` (
-  `id`         bigint       NOT NULL COMMENT '角色ID',
+  `id`         bigint       NOT NULL AUTO_INCREMENT COMMENT '角色ID',
   `tenant_id`  bigint       NOT NULL COMMENT '租户ID',
   `code`       varchar(64)  NOT NULL COMMENT '角色编码',
   `name`       varchar(128) NOT NULL COMMENT '角色名称',
@@ -136,7 +136,7 @@ CREATE TABLE `lc_role_menu` (
 -- -------------------------------------------------------------
 DROP TABLE IF EXISTS `lc_dict_type`;
 CREATE TABLE `lc_dict_type` (
-  `id`         bigint       NOT NULL COMMENT '字典类型ID',
+  `id`         bigint       NOT NULL AUTO_INCREMENT COMMENT '字典类型ID',
   `tenant_id`  bigint       NOT NULL COMMENT '租户ID',
   `code`       varchar(64)  NOT NULL COMMENT '类型编码',
   `name`       varchar(128) NOT NULL COMMENT '类型名称',
@@ -150,7 +150,7 @@ CREATE TABLE `lc_dict_type` (
 
 DROP TABLE IF EXISTS `lc_dict_item`;
 CREATE TABLE `lc_dict_item` (
-  `id`         bigint       NOT NULL COMMENT '字典项ID',
+  `id`         bigint       NOT NULL AUTO_INCREMENT COMMENT '字典项ID',
   `tenant_id`  bigint       NOT NULL COMMENT '租户ID',
   `type_code`  varchar(64)  NOT NULL COMMENT '所属类型编码',
   `label`      varchar(128) NOT NULL COMMENT '显示文本',
