@@ -1,0 +1,100 @@
+import { api } from './request'
+
+export interface EntityRow {
+  id: number
+  appId: number
+  moduleId: number
+  code: string
+  name: string
+  tableName: string
+  pkStrategy: string
+  remark: string | null
+  status: number
+  fieldCount: number
+  createdAt: string
+}
+
+export interface FieldItem {
+  id?: number
+  code: string
+  columnName?: string
+  name: string
+  dataType: string
+  length?: number | null
+  scale?: number | null
+  required?: number
+  uniqueFlag?: number
+  defaultValue?: string | null
+  dictCode?: string | null
+  refEntityId?: number | null
+  sort?: number
+}
+
+export interface EntityDetail {
+  id: number
+  appId: number
+  moduleId: number
+  code: string
+  name: string
+  tableName: string
+  pkStrategy: string
+  remark: string | null
+  status: number
+  fields: FieldItem[]
+}
+
+export interface EntityPayload {
+  appId: number
+  moduleId?: number | null
+  code: string
+  name: string
+  pkStrategy?: string
+  remark?: string | null
+  fields?: FieldItem[]
+}
+
+export const FIELD_TYPES = [
+  { value: 'STRING', label: '文本' },
+  { value: 'TEXT', label: '长文本' },
+  { value: 'INT', label: '整数' },
+  { value: 'BIGINT', label: '长整数' },
+  { value: 'DECIMAL', label: '小数' },
+  { value: 'BOOL', label: '布尔' },
+  { value: 'DATE', label: '日期' },
+  { value: 'DATETIME', label: '日期时间' },
+  { value: 'DICT', label: '字典' },
+  { value: 'REF', label: '引用' }
+]
+
+export const PK_STRATEGIES = [
+  { value: 'AUTO', label: '自增' },
+  { value: 'SNOWFLAKE', label: '雪花' },
+  { value: 'UUID', label: 'UUID' }
+]
+
+export function fetchEntities(appId: number, moduleId?: number, keyword?: string): Promise<EntityRow[]> {
+  const params: Record<string, unknown> = { appId }
+  if (moduleId) params.moduleId = moduleId
+  if (keyword) params.keyword = keyword
+  return api.get<EntityRow[]>('/model/entity', { params })
+}
+
+export function fetchEntity(id: number): Promise<EntityDetail> {
+  return api.get<EntityDetail>(`/model/entity/${id}`)
+}
+
+export function createEntity(payload: EntityPayload): Promise<number> {
+  return api.post<number>('/model/entity', payload)
+}
+
+export function updateEntity(id: number, payload: EntityPayload): Promise<void> {
+  return api.put<void>(`/model/entity/${id}`, payload)
+}
+
+export function updateEntityStatus(id: number, status: number): Promise<void> {
+  return api.put<void>(`/model/entity/${id}/status`, undefined, { params: { status } })
+}
+
+export function deleteEntity(id: number): Promise<void> {
+  return api.delete<void>(`/model/entity/${id}`)
+}
