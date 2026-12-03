@@ -94,6 +94,7 @@ public class FormService {
             schema = buildDefaultSchema(entity, entityMapper.listFields(entityId));
         } else {
             validateSchema(entityId, schema);
+            schema = enrichDicts(entityId, schema);
         }
 
         FormCommand cmd = new FormCommand();
@@ -123,6 +124,7 @@ public class FormService {
         String schema = form.schemaJson();
         if (schema != null && !schema.isBlank()) {
             validateSchema(row.entityId(), schema);
+            schema = enrichDicts(row.entityId(), schema);
         }
         FormCommand cmd = new FormCommand();
         cmd.setTenantId(tenantId);
@@ -155,6 +157,60 @@ public class FormService {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "表单不存在");
         }
         formMapper.logicDelete(tenantId, id, userId);
+    }
+
+    /**
+     * 保存前把字典字段的 dictCode 回填到 schema：前端手写的 JSON 常常只写了组件类型，
+     * 没写 dictCode，渲染时下拉就会是空的。
+     */
+    public String enrichDicts(Long entityId, String schemaJson) {
+        try {
+            JsonNode root = objectMapper.readTree(schemaJson);
+            Map<String, String> dictOf = new HashMap<>();
+            for (FieldRow f : entityMapper.listFields(entityId)) {
+                if (f.getDictCode() != null && !f.getDictCode().isBlank()) {
+                    dictOf.put(f.getCode(), f.getDictCode());
+                }
+            }
+            if (dictOf.isEmpty()) {
+                return schemaJson;
+            }
+            boolean[] changed = {false};
+            fillDicts(root, dictOf, changed);
+            return changed[0] ? objectMapper.writeValueAsString(root) : schemaJson;
+        } catch (Exception e) {
+            return schemaJson;
+        }
+    }
+
+    private void fillDicts(JsonNode node, Map<String, String> dictOf, boolean[] changed) {
+        if (node == null) {
+            return;
+        }
+        if (node.isObject()) {
+            JsonNode field = node.get("field");
+            JsonNode type = node.get("type");
+            if (field != null && type != null && "select".equals(type.asText())) {
+                String dictCode = dictOf.get(field.asText());
+                if (dictCode != null) {
+                    ObjectNode obj = (ObjectNode) node;
+                    JsonNode propsNode = node.get("props");
+                    ObjectNode props = propsNode != null && propsNode.isObject()
+                            ? (ObjectNode) propsNode
+                            : obj.putObject("props");
+                    JsonNode exists = props.get("dictCode");
+                    if (exists == null || exists.asText().isBlank()) {
+                        props.put("dictCode", dictCode);
+                        changed[0] = true;
+                    }
+                }
+            }
+            node.fields().forEachRemaining(e -> fillDicts(e.getValue(), dictOf, changed));
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                fillDicts(child, dictOf, changed);
+            }
+        }
     }
 
     /** 按实体字段生成默认 schema：每个字段一行两列，类型映射到组件。 */

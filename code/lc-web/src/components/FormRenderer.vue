@@ -1,5 +1,6 @@
 <template>
   <el-form
+    ref="formRef"
     :model="model"
     :label-width="layout.labelWidth + 'px'"
     :label-position="layout.labelPosition"
@@ -24,8 +25,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, type PropType } from 'vue'
+import { computed, defineComponent, h, onMounted, ref, watch, type PropType } from 'vue'
 import { ElCol, ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect, ElSwitch, ElDatePicker } from 'element-plus'
+import { fetchDictItems } from '@/api/dict'
 
 interface SchemaNode {
   type: string
@@ -57,6 +59,46 @@ const topChildren = computed<SchemaNode[]>(() => {
   const children = props.schema?.children
   return Array.isArray(children) ? (children as SchemaNode[]) : []
 })
+
+const formRef = ref()
+const innerDicts = ref<Record<string, { label: string; value: string }[]>>({})
+const dicts = computed(() => ({ ...innerDicts.value, ...(props.dicts || {}) }))
+
+function collectDictCodes(nodes: SchemaNode[] | undefined, out: Set<string>) {
+  for (const n of nodes || []) {
+    const code = n.props?.dictCode
+    if (n.type === 'select' && code) out.add(String(code))
+    collectDictCodes(n.children, out)
+  }
+}
+
+async function loadDicts() {
+  const codes = new Set<string>()
+  collectDictCodes(topChildren.value, codes)
+  const next: Record<string, { label: string; value: string }[]> = {}
+  for (const code of codes) {
+    try {
+      const items = await fetchDictItems(code)
+      next[code] = items.map(i => ({ label: i.label, value: i.value }))
+    } catch (e) {
+      next[code] = []
+    }
+  }
+  innerDicts.value = next
+}
+
+onMounted(loadDicts)
+watch(() => props.schema, loadDicts)
+
+function validate(): Promise<boolean> {
+  if (!formRef.value) return Promise.resolve(true)
+  return formRef.value
+    .validate()
+    .then(() => true)
+    .catch(() => false)
+}
+
+defineExpose({ validate })
 
 function spanOf(node: SchemaNode) {
   const span = Number(node.span ?? 12)

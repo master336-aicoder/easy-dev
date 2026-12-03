@@ -22,6 +22,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'design/module', name: 'DesignModule', component: () => import('@/views/model/Module.vue'), meta: { title: '模块管理' } },
       { path: 'design/entity', name: 'DesignEntity', component: () => import('@/views/model/Entity.vue'), meta: { title: '数据建模' } },
       { path: 'design/form', name: 'DesignForm', component: () => import('@/views/model/Form.vue'), meta: { title: '表单设计' } },
+      { path: 'design/data', name: 'DesignData', component: () => import('@/views/runtime/Data.vue'), meta: { title: '数据管理' } },
       { path: 'design/page', name: 'DesignPage', component: () => import('@/views/Placeholder.vue'), meta: { title: '页面设计' } },
       { path: 'design/flow', name: 'DesignFlow', component: () => import('@/views/Placeholder.vue'), meta: { title: '流程设计' } },
       { path: 'report/board', name: 'ReportBoard', component: () => import('@/views/Placeholder.vue'), meta: { title: '我的看板' } },

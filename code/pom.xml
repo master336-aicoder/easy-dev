@@ -16,6 +16,7 @@
     <module>lc-gateway</module>
     <module>lc-base</module>
     <module>lc-model</module>
+    <module>lc-runtime</module>
   </modules>
 
   <properties>

@@ -1,0 +1,325 @@
+package com.lc.runtime.data;
+
+import com.lc.common.api.ErrorCode;
+import com.lc.common.api.PageResult;
+import com.lc.common.context.UserContext;
+import com.lc.common.exception.BizException;
+import com.lc.runtime.meta.EntityMeta;
+import com.lc.runtime.meta.FieldMeta;
+import com.lc.runtime.meta.MetaMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
+
+/** 按元数据驱动的业务数据读写：列名全部来自元数据白名单，值全部走占位符。 */
+@Service
+public class DataService {
+
+    private static final Pattern COLUMN_PATTERN = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
+    private static final Set<String> NUMERIC_TYPES = Set.of("INT", "BIGINT", "DECIMAL", "REF");
+    private static final Set<String> DATE_TYPES = Set.of("DATE", "DATETIME");
+
+    private final MetaMapper metaMapper;
+    private final JdbcTemplate jdbcTemplate;
+
+    public DataService(MetaMapper metaMapper, JdbcTemplate jdbcTemplate) {
+        this.metaMapper = metaMapper;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /** 运行时上下文：实体 + 字段白名单 + 表名。 */
+    public record Ctx(EntityMeta entity, String table, List<FieldMeta> fields,
+                      Map<String, FieldMeta> byCode) {
+    }
+
+    public Ctx context(Long entityId) {
+        Long tenantId = UserContext.tenantId();
+        EntityMeta entity = metaMapper.findEntityById(tenantId, entityId);
+        if (entity == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "实体不存在");
+        }
+        if (entity.status() == null || entity.status() == 0) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "实体已停用");
+        }
+        String table = entity.tableName();
+        if (table == null || !COLUMN_PATTERN.matcher(table).matches()) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "实体物理表名非法");
+        }
+        if (!tableExists(table)) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "业务表还没有创建，请先在实体设计里发布");
+        }
+        List<FieldMeta> fields = metaMapper.listFields(tenantId, entity.id());
+        Map<String, FieldMeta> byCode = new LinkedHashMap<>();
+        for (FieldMeta f : fields) {
+            String col = columnOf(f);
+            byCode.put(f.code(), f);
+        }
+        return new Ctx(entity, table, fields, byCode);
+    }
+
+    public PageResult<Map<String, Object>> page(Long entityId, int page, int size, String keyword) {
+        Ctx ctx = context(entityId);
+        Long tenantId = UserContext.tenantId();
+        int p = Math.max(page, 1);
+        int s = Math.min(Math.max(size, 1), 200);
+        int offset = (p - 1) * s;
+
+        StringBuilder where = new StringBuilder(" WHERE tenant_id = ? AND deleted = 0");
+        List<Object> args = new ArrayList<>();
+        args.add(tenantId);
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = "%" + keyword.trim() + "%";
+            List<String> conds = new ArrayList<>();
+            for (FieldMeta f : ctx.fields()) {
+                if ("STRING".equalsIgnoreCase(f.dataType()) || "TEXT".equalsIgnoreCase(f.dataType())
+                        || "DICT".equalsIgnoreCase(f.dataType())) {
+                    conds.add(columnOf(f) + " LIKE ?");
+                    args.add(kw);
+                }
+            }
+            if (!conds.isEmpty()) {
+                where.append(" AND (").append(String.join(" OR ", conds)).append(")");
+            }
+        }
+
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + ctx.table() + where, Integer.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(s);
+        pageArgs.add(offset);
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT " + selectColumns(ctx) + " FROM " + ctx.table() + where
+                        + " ORDER BY id DESC LIMIT ? OFFSET ?", pageArgs.toArray());
+        return PageResult.of(total == null ? 0L : total, p, s, rows);
+    }
+
+    public Map<String, Object> detail(Long entityId, Long id) {
+        Ctx ctx = context(entityId);
+        Long tenantId = UserContext.tenantId();
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT " + selectColumns(ctx) + " FROM " + ctx.table()
+                        + " WHERE id = ? AND tenant_id = ? AND deleted = 0", id, tenantId);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "数据不存在");
+        }
+        return rows.get(0);
+    }
+
+    @Transactional
+    public Long create(Long entityId, Map<String, Object> body) {
+        Ctx ctx = context(entityId);
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        validate(ctx, body, null, true);
+
+        List<String> cols = new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        Object generatedId = generatedId(ctx);
+        if (generatedId != null) {
+            cols.add("id");
+            args.add(generatedId);
+        }
+        for (FieldMeta f : ctx.fields()) {
+            Object value = coerce(f, body.get(f.code()));
+            if (value == null && f.defaultValue() != null && !f.defaultValue().isBlank()) {
+                value = coerce(f, f.defaultValue());
+            }
+            if (value != null) {
+                cols.add(columnOf(f));
+                args.add(value);
+            }
+        }
+        cols.add("tenant_id");
+        args.add(tenantId);
+        cols.add("created_by");
+        args.add(userId);
+        cols.add("updated_by");
+        args.add(userId);
+
+        String placeholders = String.join(", ", cols.stream().map(c -> "?").toList());
+        String sql = "INSERT INTO " + ctx.table() + " (" + String.join(", ", cols) + ") VALUES (" + placeholders + ")";
+        jdbcTemplate.update(sql, args.toArray());
+        if (generatedId != null) {
+            return ((Number) generatedId).longValue();
+        }
+        Long newId = jdbcTemplate.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        return newId == null ? 0L : newId;
+    }
+
+    @Transactional
+    public void update(Long entityId, Long id, Map<String, Object> body) {
+        Ctx ctx = context(entityId);
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        detail(entityId, id);
+        validate(ctx, body, id, false);
+
+        List<String> sets = new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        for (FieldMeta f : ctx.fields()) {
+            if (!body.containsKey(f.code())) {
+                continue;
+            }
+            sets.add(columnOf(f) + " = ?");
+            args.add(coerce(f, body.get(f.code())));
+        }
+        if (sets.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "没有可更新的字段");
+        }
+        sets.add("updated_by = ?");
+        args.add(userId);
+        sets.add("updated_at = NOW()");
+        args.add(id);
+        args.add(tenantId);
+        jdbcTemplate.update("UPDATE " + ctx.table() + " SET " + String.join(", ", sets)
+                + " WHERE id = ? AND tenant_id = ? AND deleted = 0", args.toArray());
+    }
+
+    @Transactional
+    public void delete(Long entityId, Long id) {
+        Ctx ctx = context(entityId);
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        detail(entityId, id);
+        jdbcTemplate.update("UPDATE " + ctx.table() + " SET deleted = 1, updated_by = ?, updated_at = NOW()"
+                + " WHERE id = ? AND tenant_id = ?", userId, id, tenantId);
+    }
+
+    /** 校验：必填、字典取值、唯一。full=false 表示部分更新，未提交的字段不要求必填。 */
+    private void validate(Ctx ctx, Map<String, Object> body, Long excludeId, boolean full) {
+        Long tenantId = UserContext.tenantId();
+        List<String> errors = new ArrayList<>();
+        for (FieldMeta f : ctx.fields()) {
+            Object raw = body.get(f.code());
+            if (!full && !body.containsKey(f.code())) {
+                continue;
+            }
+            boolean required = f.required() != null && f.required() == 1;
+            boolean blank = raw == null || (raw instanceof String s && s.isBlank());
+            if (required && blank && f.defaultValue() == null) {
+                errors.add(f.name() + "不能为空");
+                continue;
+            }
+            if (blank) {
+                continue;
+            }
+            if ("DICT".equalsIgnoreCase(f.dataType()) && f.dictCode() != null && !f.dictCode().isBlank()) {
+                Integer typeExists = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM lc_dict_type WHERE tenant_id = ? AND code = ? AND status = 1",
+                        Integer.class, tenantId, f.dictCode());
+                // 字典类型未维护时不阻断写入，避免元数据先行、字典后补时整张表写不进去
+                if (typeExists != null && typeExists > 0) {
+                    Integer hit = jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM lc_dict_item WHERE tenant_id = ? AND type_code = ? AND value = ? AND status = 1",
+                            Integer.class, tenantId, f.dictCode(), String.valueOf(raw));
+                    if (hit == null || hit == 0) {
+                        errors.add(f.name() + "的取值 " + raw + " 不在字典 " + f.dictCode() + " 中");
+                    }
+                }
+            }
+            if (f.uniqueFlag() != null && f.uniqueFlag() == 1) {
+                String sql = "SELECT COUNT(*) FROM " + ctx.table() + " WHERE tenant_id = ? AND deleted = 0 AND "
+                        + columnOf(f) + " = ?" + (excludeId == null ? "" : " AND id != ?");
+                Integer hit = excludeId == null
+                        ? jdbcTemplate.queryForObject(sql, Integer.class, tenantId, raw)
+                        : jdbcTemplate.queryForObject(sql, Integer.class, tenantId, raw, excludeId);
+                if (hit != null && hit > 0) {
+                    errors.add(f.name() + "已存在");
+                }
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, String.join("；", errors));
+        }
+    }
+
+    /** 按字段类型转换前端提交的值。 */
+    private Object coerce(FieldMeta f, Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value);
+        if (text.isBlank()) {
+            return null;
+        }
+        String type = f.dataType() == null ? "STRING" : f.dataType().toUpperCase();
+        try {
+            switch (type) {
+                case "INT":
+                case "BIGINT":
+                case "REF":
+                    return Long.valueOf(text.trim());
+                case "DECIMAL":
+                    return new BigDecimal(text.trim());
+                case "BOOL": {
+                    String v = text.trim().toLowerCase();
+                    return ("1".equals(v) || "true".equals(v) || "是".equals(v)) ? 1 : 0;
+                }
+                case "DATE":
+                case "DATETIME":
+                    return text.trim();
+                default:
+                    return text;
+            }
+        } catch (NumberFormatException e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, f.name() + "的格式不正确");
+        }
+    }
+
+    /** 雪花/UUID 主键由应用生成；AUTO 交给数据库自增。 */
+    private Object generatedId(Ctx ctx) {
+        String strategy = ctx.entity().pkStrategy() == null ? "AUTO" : ctx.entity().pkStrategy().toUpperCase();
+        switch (strategy) {
+            case "UUID":
+                return UUID.randomUUID().toString();
+            case "SNOWFLAKE":
+                return snowflakeId();
+            default:
+                return null;
+        }
+    }
+
+    private static final AtomicLong SEQ = new AtomicLong();
+
+    /**
+     * 运行时主键：秒级时间戳（自 2025-01-01）+ 20 位序号，结果约 14 位，
+     * 落在 JS Number 的安全整数范围内（< 2^53），前端不会因精度丢失而找不到记录。
+     */
+    private long snowflakeId() {
+        long seconds = System.currentTimeMillis() / 1000 - 1735689600L;
+        return seconds * 1_000_000L + (SEQ.getAndIncrement() & 0xFFFFFL);
+    }
+
+    private String selectColumns(Ctx ctx) {
+        StringBuilder sb = new StringBuilder("id");
+        for (FieldMeta f : ctx.fields()) {
+            sb.append(", ").append(columnOf(f)).append(" AS ").append(f.code().toLowerCase());
+        }
+        return sb.toString();
+    }
+
+    private String columnOf(FieldMeta f) {
+        String col = f.columnName() == null || f.columnName().isBlank() ? f.code() : f.columnName();
+        if (!COLUMN_PATTERN.matcher(col).matches()) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "字段列名非法：" + col);
+        }
+        return col;
+    }
+
+    private boolean tableExists(String table) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+                Integer.class, table);
+        return count != null && count > 0;
+    }
+}
