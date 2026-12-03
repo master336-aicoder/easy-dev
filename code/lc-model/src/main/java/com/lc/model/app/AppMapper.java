@@ -52,7 +52,7 @@ public interface AppMapper {
     int updateStatus(@Param("tenantId") Long tenantId, @Param("id") Long id,
                      @Param("status") Integer status, @Param("userId") Long userId);
 
-    @Update("UPDATE lc_app SET deleted = 1, updated_by = #{userId} "
+    @Update("UPDATE lc_app SET deleted = 1, code = CONCAT(LEFT(code, 30), '#del', id), updated_by = #{userId} "
             + "WHERE tenant_id = #{tenantId} AND id = #{id}")
     int logicDelete(@Param("tenantId") Long tenantId, @Param("id") Long id, @Param("userId") Long userId);
 }

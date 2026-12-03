@@ -49,9 +49,10 @@
       <el-table-column label="创建时间" width="170">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="250" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button link type="primary" @click="gotoModule(row)">模块</el-button>
           <el-button link type="primary" @click="gotoEntity(row)">实体</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
         </template>
@@ -184,6 +185,10 @@ async function remove(row: AppRow) {
   await deleteApp(row.id)
   ElMessage.success('已删除')
   await load()
+}
+
+function gotoModule(row: AppRow) {
+  router.push({ path: '/design/module', query: { appId: String(row.id) } })
 }
 
 function gotoEntity(row: AppRow) {
