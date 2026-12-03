@@ -15,6 +15,7 @@
     <module>lc-common</module>
     <module>lc-gateway</module>
     <module>lc-base</module>
+    <module>lc-model</module>
   </modules>
 
   <properties>
