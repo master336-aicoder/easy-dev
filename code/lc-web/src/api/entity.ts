@@ -98,3 +98,36 @@ export function updateEntityStatus(id: number, status: number): Promise<void> {
 export function deleteEntity(id: number): Promise<void> {
   return api.delete<void>(`/model/entity/${id}`)
 }
+
+export interface DdlPreview {
+  changeType: string
+  ddl: string
+}
+
+export interface PublishResult {
+  version: number
+  changeType: string
+  tableName: string
+  statements: string[]
+}
+
+export interface ReleaseRow {
+  id: number
+  version: number
+  tableName: string
+  changeType: string
+  ddlText: string | null
+  createdAt: string
+}
+
+export function fetchDdl(id: number): Promise<DdlPreview> {
+  return api.get<DdlPreview>(`/model/entity/${id}/ddl`)
+}
+
+export function publishEntity(id: number): Promise<PublishResult> {
+  return api.post<PublishResult>(`/model/entity/${id}/publish`)
+}
+
+export function fetchReleases(id: number): Promise<ReleaseRow[]> {
+  return api.get<ReleaseRow[]>(`/model/entity/${id}/releases`)
+}

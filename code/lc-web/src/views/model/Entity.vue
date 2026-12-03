@@ -47,9 +47,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="remark" label="说明" min-width="150" show-overflow-tooltip />
-      <el-table-column label="操作" width="180" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">字段设计</el-button>
+          <el-button link type="success" @click="openPublish(row)">发布</el-button>
+          <el-button link type="info" @click="openHistory(row)">历史</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -102,7 +104,7 @@
         <el-table-column type="index" label="#" width="40" align="center" />
         <el-table-column label="字段编码" width="130">
           <template #default="{ row }">
-            <el-input v-model="row.code" placeholder="name" :disabled="!!form.id" />
+            <el-input v-model="row.code" placeholder="name" :disabled="!!row.id" />
           </template>
         </el-table-column>
         <el-table-column label="字段名称" width="130">
@@ -163,6 +165,54 @@
         <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
       </template>
     </el-drawer>
+
+    <el-drawer v-model="publishVisible" title="发布实体" size="820px">
+      <div class="publish-head">
+        <div class="publish-line">
+          <span class="label">实体</span>
+          <span>{{ publishEntityName }}</span>
+        </div>
+        <div class="publish-line">
+          <span class="label">物理表</span>
+          <code class="mono">{{ publishTableName }}</code>
+        </div>
+        <div class="publish-line">
+          <span class="label">变更类型</span>
+          <el-tag :type="changeTagType(publishChangetype)" size="small">{{ publishChangetype || '—' }}</el-tag>
+        </div>
+      </div>
+      <div class="ddl-title">即将执行的 DDL</div>
+      <pre class="ddl-box">{{ publishDdl || '加载中…' }}</pre>
+      <template #footer>
+        <el-button @click="publishVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="publishing" @click="doPublish">
+          {{ publishChangetype === 'NONE' ? '重新记录发布' : '执行发布' }}
+        </el-button>
+      </template>
+    </el-drawer>
+
+    <el-drawer v-model="historyVisible" title="发布历史" size="820px">
+      <el-table :data="releases" border size="small">
+        <el-table-column prop="version" label="版本" width="80" align="center" />
+        <el-table-column prop="changeType" label="变更" width="100" align="center" />
+        <el-table-column prop="tableName" label="物理表" min-width="180" />
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="DDL" min-width="120">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="viewDdl(row)">查看</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="historyVisible = false">关闭</el-button>
+      </template>
+    </el-drawer>
+
+    <el-dialog v-model="historyDdlVisible" :title="historyDdlTitle" width="760px">
+      <pre class="ddl-box">{{ historyDdl }}</pre>
+    </el-dialog>
   </div>
 </template>
 
@@ -178,12 +228,16 @@ import {
   PK_STRATEGIES,
   createEntity,
   deleteEntity,
+  fetchDdl,
   fetchEntities,
   fetchEntity,
+  fetchReleases,
+  publishEntity,
   updateEntity,
   updateEntityStatus,
   type EntityRow,
-  type FieldItem
+  type FieldItem,
+  type ReleaseRow
 } from '@/api/entity'
 
 const route = useRoute()
@@ -213,6 +267,20 @@ const form = reactive({
 })
 
 const tableName = ref('')
+
+const publishVisible = ref(false)
+const publishing = ref(false)
+const publishTargetId = ref(0)
+const publishEntityName = ref('')
+const publishTableName = ref('')
+const publishDdl = ref('')
+const publishChangetype = ref('')
+
+const historyVisible = ref(false)
+const releases = ref<ReleaseRow[]>([])
+const historyDdlVisible = ref(false)
+const historyDdl = ref('')
+const historyDdlTitle = ref('')
 
 const rules = {
   code: [
@@ -408,6 +476,56 @@ async function remove(row: EntityRow) {
   await load()
 }
 
+function changeTagType(type: string) {
+  if (type === 'CREATE') return 'success'
+  if (type === 'ALTER') return 'warning'
+  return 'info'
+}
+
+function formatTime(value: string | null) {
+  if (!value) return '—'
+  return String(value).replace('T', ' ').slice(0, 19)
+}
+
+async function openPublish(row: EntityRow) {
+  publishTargetId.value = row.id
+  publishEntityName.value = row.name
+  publishTableName.value = row.tableName
+  publishDdl.value = ''
+  publishChangetype.value = ''
+  publishVisible.value = true
+  try {
+    const preview = await fetchDdl(row.id)
+    publishChangetype.value = preview.changeType
+    publishDdl.value = preview.ddl
+  } catch (e) {
+    publishDdl.value = '-- 预览失败'
+  }
+}
+
+async function doPublish() {
+  publishing.value = true
+  try {
+    const result = await publishEntity(publishTargetId.value)
+    ElMessage.success(`发布完成：v${result.version} ${result.changeType}`)
+    publishVisible.value = false
+    await load()
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function openHistory(row: EntityRow) {
+  releases.value = await fetchReleases(row.id)
+  historyVisible.value = true
+}
+
+function viewDdl(row: ReleaseRow) {
+  historyDdlTitle.value = `v${row.version} · ${row.changeType}`
+  historyDdl.value = row.ddlText || '-- 本次无变更'
+  historyDdlVisible.value = true
+}
+
 onMounted(async () => {
   await loadApps()
   await loadModules()
@@ -463,5 +581,51 @@ onMounted(async () => {
   padding: 18px 0;
   color: #b1b3b8;
   font-size: 13px;
+}
+
+.publish-head {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  background: #f7f8fa;
+  border-radius: 6px;
+  margin-bottom: 14px;
+}
+
+.publish-line {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #1f2937;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.publish-line .label {
+  font-size: 12px;
+  color: #909399;
+}
+
+.ddl-title {
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 8px;
+}
+
+.ddl-box {
+  margin: 0;
+  padding: 14px;
+  background: #1f2430;
+  color: #d8e2ff;
+  border-radius: 6px;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 480px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

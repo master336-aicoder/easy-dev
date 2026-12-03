@@ -23,9 +23,11 @@ import java.util.List;
 public class EntityController {
 
     private final EntityService entityService;
+    private final ReleaseService releaseService;
 
-    public EntityController(EntityService entityService) {
+    public EntityController(EntityService entityService, ReleaseService releaseService) {
         this.entityService = entityService;
+        this.releaseService = releaseService;
     }
 
     @GetMapping
@@ -62,6 +64,24 @@ public class EntityController {
     public R<Void> delete(@PathVariable("id") Long id) {
         entityService.delete(id);
         return R.ok();
+    }
+
+    /** 预览建表 / 改表 DDL，不执行。 */
+    @GetMapping("/{id}/ddl")
+    public R<ReleaseService.Preview> previewDdl(@PathVariable("id") Long id) {
+        return R.ok(releaseService.preview(id));
+    }
+
+    /** 发布：把实体与字段兑现成真实业务表。 */
+    @PostMapping("/{id}/publish")
+    public R<ReleaseService.PublishResult> publish(@PathVariable("id") Long id) {
+        return R.ok(releaseService.publish(id));
+    }
+
+    /** 发布历史。 */
+    @GetMapping("/{id}/releases")
+    public R<List<ReleaseRow>> releases(@PathVariable("id") Long id) {
+        return R.ok(releaseService.history(id));
     }
 
     private static EntityService.EntityForm toForm(EntityRequest req) {
