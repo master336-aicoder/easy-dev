@@ -80,6 +80,24 @@ public interface DeptMapper {
                @Param("sort") Integer sort);
 
     @Update("""
+            UPDATE lc_dept
+               SET parent_id = #{parentId}, sort = #{sort}, updated_at = NOW()
+             WHERE tenant_id = #{tenantId} AND id = #{id}
+            """)
+    int move(@Param("tenantId") Long tenantId,
+             @Param("id") Long id,
+             @Param("parentId") Long parentId,
+             @Param("sort") Integer sort);
+
+    @Update("""
+            UPDATE lc_dept SET sort = #{sort}, updated_at = NOW()
+             WHERE tenant_id = #{tenantId} AND id = #{id}
+            """)
+    int updateSort(@Param("tenantId") Long tenantId,
+                   @Param("id") Long id,
+                   @Param("sort") Integer sort);
+
+    @Update("""
             UPDATE lc_dept SET status = 0, updated_at = NOW()
              WHERE tenant_id = #{tenantId} AND id = #{id}
             """)

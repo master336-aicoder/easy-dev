@@ -95,4 +95,44 @@ public class RoleService {
 
     public record RoleCommand(String code, String name, Integer dataScope, String remark) {
     }
+
+    /** 角色成员列表。 */
+    public List<RoleMemberRow> members(Long roleId) {
+        adminGuard.requireAdmin();
+        return roleMapper.listMembers(roleId);
+    }
+
+    /** 批量添加成员，已有关系会被忽略。 */
+    @Transactional
+    public int addMembers(Long roleId, List<Long> userIds) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        if (roleMapper.findById(tenantId, roleId) == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "角色不存在");
+        }
+        if (userIds == null || userIds.isEmpty()) {
+            return 0;
+        }
+        return roleMapper.insertMembers(roleId, userIds);
+    }
+
+    /** 移除单个成员；内置 admin 账号不可从 ADMIN 角色移除。 */
+    @Transactional
+    public void removeMember(Long roleId, Long userId) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        RoleListRow current = roleMapper.findById(tenantId, roleId);
+        if (current == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "角色不存在");
+        }
+        if ("ADMIN".equals(current.code())) {
+            List<RoleMemberRow> members = roleMapper.listMembers(roleId);
+            boolean isBuiltinAdmin = members.stream()
+                    .anyMatch(m -> m.id().equals(userId) && "admin".equals(m.username()));
+            if (isBuiltinAdmin) {
+                throw new BizException(ErrorCode.BIZ_ERROR, "内置管理员账号不可从管理员角色移除");
+            }
+        }
+        roleMapper.deleteMember(roleId, userId);
+    }
 }

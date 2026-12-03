@@ -17,6 +17,12 @@ spring:
       minimum-idle: 2
       connection-timeout: 5000
       pool-name: lc-base-pool
+  data:
+    redis:
+      host: ${LC_REDIS_HOST:localhost}
+      port: ${LC_REDIS_PORT:6379}
+      password: ${LC_REDIS_PASSWORD:redis}
+      timeout: 2000ms
 
 mybatis-plus:
   configuration:

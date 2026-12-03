@@ -60,3 +60,22 @@ export function assignRoleMenus(id: number, menuIds: number[]): Promise<void> {
 export function fetchMenuTree(): Promise<MenuNode[]> {
   return api.get<MenuNode[]>('/base/menu/all')
 }
+
+export interface RoleMember {
+  id: number
+  username: string
+  displayName: string
+  deptName: string | null
+}
+
+export function fetchRoleMembers(id: number): Promise<RoleMember[]> {
+  return api.get<RoleMember[]>(`/base/role/${id}/members`)
+}
+
+export function addRoleMembers(id: number, userIds: number[]): Promise<number> {
+  return api.post<number>(`/base/role/${id}/members`, userIds)
+}
+
+export function removeRoleMember(id: number, userId: number): Promise<void> {
+  return api.delete<void>(`/base/role/${id}/members/${userId}`)
+}

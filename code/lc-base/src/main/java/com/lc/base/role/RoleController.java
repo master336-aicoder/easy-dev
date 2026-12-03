@@ -71,6 +71,24 @@ public class RoleController {
         return R.ok();
     }
 
+    @GetMapping("/{id}/members")
+    public R<List<RoleMemberRow>> members(@PathVariable("id") Long id) {
+        return R.ok(roleService.members(id));
+    }
+
+    @PostMapping("/{id}/members")
+    public R<Integer> addMembers(@PathVariable("id") Long id,
+                                 @RequestBody List<Long> userIds) {
+        return R.ok(roleService.addMembers(id, userIds));
+    }
+
+    @DeleteMapping("/{id}/members/{userId}")
+    public R<Void> removeMember(@PathVariable("id") Long id,
+                                @PathVariable("userId") Long userId) {
+        roleService.removeMember(id, userId);
+        return R.ok();
+    }
+
     public record RoleRequest(
             @NotBlank(message = "角色编码不能为空") @Size(max = 64) String code,
             @NotBlank(message = "角色名称不能为空") @Size(max = 128) String name,

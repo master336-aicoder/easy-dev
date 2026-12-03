@@ -50,6 +50,15 @@ public class DeptController {
         return R.ok();
     }
 
+    @PutMapping("/{id}/move")
+    public R<Void> move(@PathVariable("id") Long id, @RequestBody MoveRequest req) {
+        deptService.move(id, req.parentId(), req.sort());
+        return R.ok();
+    }
+
+    public record MoveRequest(Long parentId, Integer sort) {
+    }
+
     public record DeptRequest(
             @NotBlank(message = "部门编码不能为空") @Size(max = 50) String code,
             @NotBlank(message = "部门名称不能为空") @Size(max = 50) String name,

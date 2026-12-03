@@ -95,6 +95,22 @@ public final class JwtUtil {
         }
     }
 
+    /** 令牌指纹：用作黑名单键，不存储原始令牌。 */
+    public static String tokenKey(String token) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(token.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.SYSTEM_ERROR, "令牌指纹计算失败");
+        }
+    }
+
     private static byte[] hmac(String content, String secret) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

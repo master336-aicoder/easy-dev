@@ -104,4 +104,27 @@ public interface RoleMapper {
             </script>
             """)
     int insertMenus(@Param("roleId") Long roleId, @Param("menuIds") List<Long> menuIds);
+
+    @Select("""
+            SELECT u.id, u.username, u.display_name,
+                   (SELECT d.name FROM lc_dept d WHERE d.id = u.dept_id) AS dept_name
+              FROM lc_user u
+              JOIN lc_user_role ur ON ur.user_id = u.id
+             WHERE ur.role_id = #{roleId} AND u.status = 1
+             ORDER BY u.id
+            """)
+    List<RoleMemberRow> listMembers(@Param("roleId") Long roleId);
+
+    @Insert("""
+            <script>
+            INSERT IGNORE INTO lc_user_role (user_id, role_id) VALUES
+            <foreach collection="userIds" item="userId" separator=",">
+              (#{userId}, #{roleId})
+            </foreach>
+            </script>
+            """)
+    int insertMembers(@Param("roleId") Long roleId, @Param("userIds") List<Long> userIds);
+
+    @Delete("DELETE FROM lc_user_role WHERE role_id = #{roleId} AND user_id = #{userId}")
+    int deleteMember(@Param("roleId") Long roleId, @Param("userId") Long userId);
 }

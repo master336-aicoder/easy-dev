@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2 class="page-title">组织架构</h2>
-        <p class="page-desc">维护部门层级与负责人，存在下级或用户的部门不可删除</p>
+        <p class="page-desc">维护部门层级与负责人，拖拽节点可调整层级与顺序，存在下级或用户的部门不可删除</p>
       </div>
       <div class="page-actions">
         <el-button @click="load">刷新</el-button>
@@ -18,9 +18,12 @@
       :data="tree"
       node-key="id"
       default-expand-all
+      draggable
+      :allow-drop="allowDrop"
       :expand-on-click-node="false"
       :props="{ label: 'name', children: 'children' }"
       class="dept-tree"
+      @node-drop="handleDrop"
     >
       <template #default="{ data }">
         <div class="dept-node">
@@ -77,7 +80,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
-import { createDept, deleteDept, fetchDeptTree, updateDept, type DeptNode } from '@/api/dept'
+import { createDept, deleteDept, fetchDeptTree, moveDept, updateDept, type DeptNode } from '@/api/dept'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -175,6 +178,37 @@ async function remove(node: DeptNode) {
   await deleteDept(node.id)
   ElMessage.success('已删除')
   await load()
+}
+
+/** 禁止把节点拖到自己的子孙内部。 */
+function allowDrop(dragging: any, drop: any, type: string): boolean {
+  if (dragging.data.id === drop.data.id) return false
+  if (type !== 'inner') return true
+  const isDescendant = (node: any, id: number): boolean =>
+    (node.childNodes || []).some((c: any) => c.data.id === id || isDescendant(c, id))
+  return !isDescendant(dragging, drop.data.id)
+}
+
+async function handleDrop(dragging: any, drop: any, type: string) {
+  const data = dragging.data as DeptNode
+  let parentId: number | null = null
+  let sort = 0
+  if (type === 'inner') {
+    parentId = drop.data.id
+    sort = Math.max(0, (drop.childNodes?.length || 1) - 1)
+  } else {
+    const parent = drop.parent
+    parentId = !parent || parent.level === 0 ? null : parent.data.id
+    const siblings = (parent?.childNodes || []).filter((n: any) => n.data.id !== data.id)
+    const idx = siblings.findIndex((n: any) => n.data.id === drop.data.id)
+    sort = type === 'before' ? Math.max(0, idx) : idx + 1
+  }
+  try {
+    await moveDept(data.id, parentId, sort)
+    ElMessage.success('层级已更新')
+  } finally {
+    await load()
+  }
 }
 
 onMounted(load)

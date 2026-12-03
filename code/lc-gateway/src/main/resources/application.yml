@@ -4,6 +4,12 @@ server:
 spring:
   application:
     name: lc-gateway
+  data:
+    redis:
+      host: ${LC_REDIS_HOST:localhost}
+      port: ${LC_REDIS_PORT:6379}
+      password: ${LC_REDIS_PASSWORD:redis}
+      timeout: 2000ms
   cloud:
     gateway:
       globalcors:

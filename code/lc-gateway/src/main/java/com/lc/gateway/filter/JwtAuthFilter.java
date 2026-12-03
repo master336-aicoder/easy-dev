@@ -6,6 +6,7 @@ import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -33,9 +34,11 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     );
 
     private final LcGatewayProperties props;
+    private final ReactiveStringRedisTemplate redis;
 
-    public JwtAuthFilter(LcGatewayProperties props) {
+    public JwtAuthFilter(LcGatewayProperties props, ReactiveStringRedisTemplate redis) {
         this.props = props;
+        this.redis = redis;
     }
 
     @Override
@@ -59,7 +62,14 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                     .header("X-Roles", String.join(",", claims.roles() == null ? List.of() : claims.roles()))
                     .header("X-Trace-Id", java.util.UUID.randomUUID().toString().replace("-", ""))
                     .build();
-            return chain.filter(exchange.mutate().request(mutated).build());
+            String blackKey = "lc:token:black:" + JwtUtil.tokenKey(token);
+            return redis.hasKey(blackKey)
+                    .onErrorReturn(false)
+                    .defaultIfEmpty(false)
+                    .flatMap(revoked -> Boolean.TRUE.equals(revoked)
+                            ? unauthorized(exchange.getResponse(), ErrorCode.UNAUTHORIZED.getCode(),
+                                    "登录已失效，请重新登录")
+                            : chain.filter(exchange.mutate().request(mutated).build()));
         } catch (Exception e) {
             return unauthorized(exchange.getResponse(), ErrorCode.UNAUTHORIZED.getCode(),
                     ErrorCode.UNAUTHORIZED.getMessage());

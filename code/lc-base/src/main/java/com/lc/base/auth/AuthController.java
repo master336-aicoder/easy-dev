@@ -1,7 +1,9 @@
 package com.lc.base.auth;
 
+import com.lc.base.security.TokenBlacklistService;
 import com.lc.common.api.R;
 import com.lc.common.context.UserContext;
+import com.lc.common.security.JwtUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -17,9 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final TokenBlacklistService blacklistService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, TokenBlacklistService blacklistService) {
         this.authService = authService;
+        this.blacklistService = blacklistService;
     }
 
     @PostMapping("/login")
@@ -30,10 +34,22 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public R<Void> logout() {
-        // 无状态 JWT 的服务端不做会话销毁，前端丢弃令牌即可；
-        // 强制失效需引入令牌黑名单，排在 M1 后续批次。
+    public R<Void> logout(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            String token = header.substring(7);
+            try {
+                JwtUtil.Claims claims = JwtUtil.verify(token, jwtSecret());
+                blacklistService.revoke(token, claims.expiresAt() - System.currentTimeMillis());
+            } catch (RuntimeException ignored) {
+                // 令牌已失效时无需吊销，登出接口始终返回成功
+            }
+        }
         return R.ok();
+    }
+
+    private String jwtSecret() {
+        return authService.jwtSecret();
     }
 
     @GetMapping("/profile")

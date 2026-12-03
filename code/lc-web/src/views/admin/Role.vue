@@ -26,10 +26,11 @@
       <el-table-column prop="remark" label="备注" min-width="160">
         <template #default="{ row }">{{ row.remark || '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="success" @click="openAssign(row)">分配权限</el-button>
+          <el-button link type="primary" @click="openMembers(row)">成员</el-button>
           <el-button link type="danger" :disabled="row.code === 'ADMIN'" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -77,29 +78,76 @@
         <el-button type="primary" :loading="saving" @click="submitAssign">保存权限</el-button>
       </template>
     </el-drawer>
+
+    <el-drawer v-model="membersVisible" :title="`角色成员 - ${membersRole?.name || ''}`" size="560px">
+      <div class="member-toolbar">
+        <el-select
+          v-model="memberSelect"
+          multiple
+          filterable
+          clearable
+          collapse-tags
+          placeholder="选择要加入的用户"
+          style="flex: 1"
+        >
+          <el-option
+            v-for="u in candidateUsers"
+            :key="u.id"
+            :label="`${u.displayName}（${u.username}）`"
+            :value="u.id"
+          />
+        </el-select>
+        <el-button type="primary" :loading="saving" :disabled="!memberSelect.length" @click="addMembers">
+          添加
+        </el-button>
+      </div>
+      <el-table v-loading="membersLoading" :data="members" border size="small">
+        <el-table-column prop="username" label="账号" width="120" />
+        <el-table-column prop="displayName" label="姓名" width="120" />
+        <el-table-column prop="deptName" label="部门" min-width="120">
+          <template #default="{ row }">{{ row.deptName || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="center">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="removeMember(row)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import {
+  addRoleMembers,
   assignRoleMenus,
   createRole,
   deleteRole,
   fetchMenuTree,
   fetchRoleMenus,
+  fetchRoleMembers,
   fetchRoles,
+  removeRoleMember,
   updateRole,
   type MenuNode,
+  type RoleMember,
   type RoleRow
 } from '@/api/role'
+import { fetchUsers, type UserRow } from '@/api/user'
 
 const loading = ref(false)
 const saving = ref(false)
 const rows = ref<RoleRow[]>([])
 const menuTree = ref<MenuNode[]>([])
+const membersVisible = ref(false)
+const membersLoading = ref(false)
+const membersRole = ref<RoleRow | null>(null)
+const members = ref<RoleMember[]>([])
+const memberSelect = ref<number[]>([])
+const allUsers = ref<UserRow[]>([])
 const dialogVisible = ref(false)
 const assignVisible = ref(false)
 const assignRole = ref<RoleRow | null>(null)
@@ -215,6 +263,55 @@ async function submitAssign() {
   }
 }
 
+const candidateUsers = computed(() => {
+  const current = new Set(members.value.map(m => m.id))
+  return allUsers.value.filter(u => !current.has(u.id))
+})
+
+async function openMembers(row: RoleRow) {
+  membersRole.value = row
+  membersVisible.value = true
+  memberSelect.value = []
+  await Promise.all([loadMembers(), loadAllUsers()])
+}
+
+async function loadMembers() {
+  if (!membersRole.value) return
+  membersLoading.value = true
+  try {
+    members.value = await fetchRoleMembers(membersRole.value.id)
+  } finally {
+    membersLoading.value = false
+  }
+}
+
+async function loadAllUsers() {
+  if (allUsers.value.length) return
+  const page = await fetchUsers(1, 200)
+  allUsers.value = page.rows
+}
+
+async function addMembers() {
+  if (!membersRole.value || !memberSelect.value.length) return
+  saving.value = true
+  try {
+    const added = await addRoleMembers(membersRole.value.id, memberSelect.value)
+    ElMessage.success(`已添加 ${added} 名成员`)
+    memberSelect.value = []
+    await Promise.all([loadMembers(), load()])
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeMember(row: RoleMember) {
+  if (!membersRole.value) return
+  await ElMessageBox.confirm(`确认把「${row.displayName}」从该角色移除？`, '提示', { type: 'warning' })
+  await removeRoleMember(membersRole.value.id, row.id)
+  ElMessage.success('已移除')
+  await Promise.all([loadMembers(), load()])
+}
+
 onMounted(load)
 </script>
 
@@ -229,5 +326,11 @@ onMounted(load)
   margin-bottom: 10px;
   font-size: 13px;
   color: #6b7280;
+}
+
+.member-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 </style>

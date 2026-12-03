@@ -28,7 +28,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'admin/user', name: 'AdminUser', component: () => import('@/views/admin/User.vue'), meta: { title: '用户管理' } },
       { path: 'admin/role', name: 'AdminRole', component: () => import('@/views/admin/Role.vue'), meta: { title: '角色权限' } },
       { path: 'admin/dict', name: 'AdminDict', component: () => import('@/views/admin/Dict.vue'), meta: { title: '数据字典' } },
-      { path: 'admin/log', name: 'AdminLog', component: () => import('@/views/Placeholder.vue'), meta: { title: '操作日志' } }
+      { path: 'admin/log', name: 'AdminLog', component: () => import('@/views/admin/Log.vue'), meta: { title: '操作日志' } }
     ]
   },
   { path: '/:pathMatch(.*)*', redirect: '/home' }

@@ -25,3 +25,7 @@ export function updateDept(id: number, payload: Record<string, unknown>): Promis
 export function deleteDept(id: number): Promise<void> {
   return api.delete<void>(`/base/dept/${id}`)
 }
+
+export function moveDept(id: number, parentId: number | null, sort: number): Promise<void> {
+  return api.put<void>(`/base/dept/${id}/move`, { parentId, sort })
+}

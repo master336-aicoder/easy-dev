@@ -87,6 +87,11 @@ public class AuthService {
         return new LoginResult(token, TOKEN_TTL_MILLIS / 1000, toProfile(row));
     }
 
+    /** 供登出时校验令牌使用。 */
+    String jwtSecret() {
+        return jwtSecret;
+    }
+
     public UserProfile profile(Long userId) {
         SysUser user = userRepository.findById(userId)
                 .orElseThrow(() -> new BizException(ErrorCode.DATA_NOT_FOUND, "用户不存在"));

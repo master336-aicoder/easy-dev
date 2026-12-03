@@ -54,12 +54,18 @@ public class DeptService {
         if (deptMapper.countByCode(tenantId, cmd.code(), null) > 0) {
             throw new BizException(ErrorCode.DATA_DUPLICATED, "部门编码已存在：" + cmd.code());
         }
-        if (cmd.parentId() != null && deptMapper.findById(tenantId, cmd.parentId()) == null) {
+        Long parentId = normalizeParent(cmd.parentId());
+        if (parentId > 0 && deptMapper.findById(tenantId, parentId) == null) {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "上级部门不存在");
         }
-        deptMapper.insert(tenantId, cmd.parentId(), cmd.code(), cmd.name(),
+        deptMapper.insert(tenantId, parentId, cmd.code(), cmd.name(),
                 cmd.leader(), cmd.sort() == null ? 0 : cmd.sort());
         return deptMapper.lastInsertId();
+    }
+
+    /** lc_dept.parent_id 非空，根部门统一用 0 表示。 */
+    private static Long normalizeParent(Long parentId) {
+        return parentId == null || parentId == 0 ? 0L : parentId;
     }
 
     @Transactional
@@ -76,7 +82,7 @@ public class DeptService {
         if (deptMapper.countByCode(tenantId, cmd.code(), id) > 0) {
             throw new BizException(ErrorCode.DATA_DUPLICATED, "部门编码已存在：" + cmd.code());
         }
-        deptMapper.update(tenantId, id, cmd.parentId(), cmd.code(), cmd.name(),
+        deptMapper.update(tenantId, id, normalizeParent(cmd.parentId()), cmd.code(), cmd.name(),
                 cmd.leader(), cmd.sort() == null ? current.sort() : cmd.sort());
     }
 
@@ -94,6 +100,57 @@ public class DeptService {
             throw new BizException(ErrorCode.BIZ_ERROR, "该部门下还有用户，不能删除");
         }
         deptMapper.disable(tenantId, id);
+    }
+
+    @Transactional
+    public void move(Long id, Long parentId, Integer sort) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        if (deptMapper.findById(tenantId, id) == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "部门不存在");
+        }
+        Long target = normalizeParent(parentId);
+        if (target > 0) {
+            if (target.equals(id)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "上级部门不能是自己");
+            }
+            if (deptMapper.findById(tenantId, target) == null) {
+                throw new BizException(ErrorCode.DATA_NOT_FOUND, "上级部门不存在");
+            }
+            // 不能挂到自己的子孙下，向上溯最多 50 层防环
+            Long cursor = target;
+            int guard = 0;
+            while (cursor != null && cursor > 0 && guard++ < 50) {
+                if (cursor.equals(id)) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "不能移动到自己的下级部门中");
+                }
+                DeptRow parent = deptMapper.findById(tenantId, cursor);
+                cursor = parent == null ? null : parent.parentId();
+            }
+        }
+        deptMapper.move(tenantId, id, target, sort == null ? 0 : sort);
+        normalize(tenantId, target);
+    }
+
+    /** 同一父级下按 sort、id 重排为 0..n，避免拖拽后出现并列序号。 */
+    private void normalize(Long tenantId, Long parentId) {
+        List<DeptRow> siblings = deptMapper.listByTenant(tenantId).stream()
+                .filter(r -> parentId == null || parentId == 0
+                        ? (r.parentId() == null || r.parentId() == 0)
+                        : parentId.equals(r.parentId()))
+                .sorted((a, b) -> {
+                    int sa = a.sort() == null ? 0 : a.sort();
+                    int sb = b.sort() == null ? 0 : b.sort();
+                    return sa != sb ? Integer.compare(sa, sb) : Long.compare(a.id(), b.id());
+                })
+                .toList();
+        int index = 0;
+        for (DeptRow row : siblings) {
+            if (row.sort() == null || row.sort() != index) {
+                deptMapper.updateSort(tenantId, row.id(), index);
+            }
+            index++;
+        }
     }
 
     public record DeptCommand(String code, String name, Long parentId, String leader, Integer sort) {
