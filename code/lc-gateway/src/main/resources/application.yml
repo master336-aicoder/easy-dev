@@ -1,0 +1,51 @@
+server:
+  port: 8088
+
+spring:
+  application:
+    name: lc-gateway
+  cloud:
+    gateway:
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowed-origin-patterns: "http://localhost:5173"
+            allowed-methods: "*"
+            allowed-headers: "*"
+            allow-credentials: true
+            max-age: 3600
+      default-filters:
+        - DedupeResponseHeader=Access-Control-Allow-Origin, RETAIN_UNIQUE
+      routes:
+        - id: lc-base
+          uri: http://localhost:9101
+          predicates:
+            - Path=/api/auth/**,/api/base/**,/api/me/**
+        - id: lc-model
+          uri: http://localhost:9102
+          predicates:
+            - Path=/api/model/**
+        - id: lc-runtime
+          uri: http://localhost:9104
+          predicates:
+            - Path=/api/runtime/**
+
+lc:
+  gateway:
+    jwt-secret: ${LC_JWT_SECRET:lc-platform-dev-secret-key-change-me-2026}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    com.lc: DEBUG
+    org.springframework.cloud.gateway: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"

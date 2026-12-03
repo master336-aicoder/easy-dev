@@ -1,0 +1,28 @@
+server:
+  port: 9101
+
+spring:
+  application:
+    name: lc-base
+  jackson:
+    default-property-inclusion: always
+    time-zone: Asia/Shanghai
+
+lc:
+  auth:
+    jwt-secret: ${LC_JWT_SECRET:lc-platform-dev-secret-key-change-me-2026}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    com.lc: DEBUG
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"

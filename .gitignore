@@ -1,0 +1,26 @@
+# 构建产物
+target/
+dist/
+*.jar
+*.class
+
+# 依赖
+node_modules/
+.pnpm-store/
+
+# IDE 与系统
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 日志与临时文件
+*.log
+logs/
+*.tmp
+*.bak
+
+# 本地环境
+.env.local
+application-local.yml
