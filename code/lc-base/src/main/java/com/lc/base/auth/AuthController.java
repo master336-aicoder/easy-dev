@@ -2,6 +2,7 @@ package com.lc.base.auth;
 
 import com.lc.common.api.R;
 import com.lc.common.context.UserContext;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -22,20 +23,30 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public R<AuthService.LoginResult> login(@Valid @RequestBody LoginRequest req) {
-        return R.ok(authService.login(req.username().trim(), req.password()));
+    public R<AuthService.LoginResult> login(@Valid @RequestBody LoginRequest req,
+                                            HttpServletRequest request) {
+        return R.ok(authService.login(req.username().trim(), req.password(),
+                clientIp(request), request.getHeader("User-Agent")));
     }
 
     @PostMapping("/logout")
     public R<Void> logout() {
         // 无状态 JWT 的服务端不做会话销毁，前端丢弃令牌即可；
-        // 若需强制失效，M1 引入 Redis 黑名单后在此写入 jti。
+        // 强制失效需引入令牌黑名单，排在 M1 后续批次。
         return R.ok();
     }
 
     @GetMapping("/profile")
     public R<AuthService.UserProfile> profile() {
         return R.ok(authService.profile(UserContext.userId()));
+    }
+
+    private static String clientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        return request.getRemoteAddr();
     }
 
     public record LoginRequest(

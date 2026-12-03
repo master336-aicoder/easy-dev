@@ -6,7 +6,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.HashSet;
 import java.util.List;
 
 @RestController
@@ -23,6 +22,6 @@ public class MenuController {
     @GetMapping("/tree")
     public R<List<MenuNode>> tree() {
         UserContext.LoginUser user = UserContext.require();
-        return R.ok(menuService.treeByRoles(new HashSet<>(user.roles())));
+        return R.ok(menuService.treeByUser(user.userId(), user.tenantId()));
     }
 }

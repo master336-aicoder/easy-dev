@@ -1,43 +1,51 @@
 package com.lc.base.user;
 
-import com.lc.base.security.PasswordHasher;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 用户存储。M0 使用内存实现，接口与 M1 的 lc_user 表访问保持一致，替换时只改本类。
- * 初始账号：admin / Admin@123，密码以散列形式保存，不存明文。
+ * 用户存储（M1 起走 lc_user 表）。
+ * 对外仍暴露 SysUser，避免上层感知数据库细节；登录锁定字段通过 UserAuthRow 暴露。
  */
 @Repository
 public class UserRepository {
 
-    private final AtomicLong idGen = new AtomicLong(1000);
-    private final List<SysUser> users;
+    private final UserMapper userMapper;
 
-    public UserRepository() {
-        this.users = List.of(
-                new SysUser(idGen.incrementAndGet(), "admin",
-                        PasswordHasher.hash("Admin@123"), "系统管理员",
-                        1L, 100L, "总部", List.of("ADMIN"), true),
-                new SysUser(idGen.incrementAndGet(), "zhangsan",
-                        PasswordHasher.hash("User@123"), "张三",
-                        1L, 110L, "研发中心", List.of("USER"), true)
-        );
+    public UserRepository(UserMapper userMapper) {
+        this.userMapper = userMapper;
     }
 
-    public Optional<SysUser> findByUsername(String username) {
-        if (username == null) {
+    public Optional<UserAuthRow> findForLogin(Long tenantId, String username) {
+        if (username == null || username.isBlank()) {
             return Optional.empty();
         }
-        return users.stream()
-                .filter(u -> u.username().equalsIgnoreCase(username))
-                .findFirst();
+        return Optional.ofNullable(userMapper.findByUsername(tenantId, username));
     }
 
     public Optional<SysUser> findById(Long id) {
-        return users.stream().filter(u -> u.id().equals(id)).findFirst();
+        return Optional.ofNullable(userMapper.findById(id)).map(UserAuthRow::toSysUser);
+    }
+
+    public Optional<SysUser> findByUsername(Long tenantId, String username) {
+        return findForLogin(tenantId, username).map(UserAuthRow::toSysUser);
+    }
+
+    public List<SysUser> listByTenant(Long tenantId) {
+        return userMapper.listByTenant(tenantId).stream().map(UserAuthRow::toSysUser).toList();
+    }
+
+    public void increaseFail(Long userId) {
+        userMapper.increaseFail(userId);
+    }
+
+    public void lock(Long userId, java.time.LocalDateTime lockUntil) {
+        userMapper.lock(userId, lockUntil);
+    }
+
+    public void markLoginSuccess(Long userId) {
+        userMapper.markLoginSuccess(userId);
     }
 }

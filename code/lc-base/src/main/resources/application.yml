@@ -7,10 +7,34 @@ spring:
   jackson:
     default-property-inclusion: always
     time-zone: Asia/Shanghai
+  datasource:
+    url: jdbc:mysql://localhost:3306/lc_platform?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${LC_DB_USER:root}
+    password: ${LC_DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+      pool-name: lc-base-pool
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-enum-type-handler: org.apache.ibatis.type.EnumOrdinalTypeHandler
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
+      logic-delete-value: 1
+      logic-not-delete-value: 0
 
 lc:
   auth:
     jwt-secret: ${LC_JWT_SECRET:lc-platform-dev-secret-key-change-me-2026}
+  tenant:
+    # M1 为单租户默认值，M2 引入按域名/账号解析后由请求头传入
+    default-id: 1
 
 management:
   endpoints:
