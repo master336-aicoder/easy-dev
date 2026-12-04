@@ -82,7 +82,7 @@ const collapsed = ref(false)
 
 const menus = computed(() => store.menus)
 const activePath = computed(() => route.path)
-const currentTitle = computed(() => (route.meta.title as string) || '工作台')
+const currentTitle = computed(() => (route.meta.title && route.meta.title !== '页面' ? (route.meta.title as string) : store.pageTitle) || (route.meta.title as string) || '工作台')
 
 function iconOf(name?: string): string {
   const fallback = 'Menu'

@@ -61,6 +61,11 @@ export function fetchPage(id: number): Promise<PageDetail> {
   return api.get<PageDetail>(`/model/page/${id}`)
 }
 
+/** 运行时按编码取页面定义（停用/删除的页面会报 30002）。 */
+export function fetchPageByCode(code: string): Promise<PageDetail> {
+  return api.get<PageDetail>('/model/page/by-code', { params: { code } })
+}
+
 export function fetchPageConfig(id: number): Promise<string> {
   return api.get<string>(`/model/page/${id}/config`)
 }

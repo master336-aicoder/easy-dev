@@ -34,6 +34,9 @@ public interface PageMapper {
     @Select("SELECT " + COLS + " FROM lc_page WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0")
     PageRow findById(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
+    @Select("SELECT " + COLS + " FROM lc_page WHERE tenant_id = #{tenantId} AND code = #{code} AND deleted = 0")
+    PageRow findByCode(@Param("tenantId") Long tenantId, @Param("code") String code);
+
     @Select("SELECT config_json FROM lc_page WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0")
     String findConfig(@Param("tenantId") Long tenantId, @Param("id") Long id);
 

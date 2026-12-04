@@ -8,6 +8,12 @@ export const useUserStore = defineStore('user', () => {
   const token = ref<string | null>(getToken())
   const user = ref<UserProfile | null>(null)
   const menus = ref<MenuNode[]>([])
+  /** 运行时页面（#/page/:code）自己决定顶栏标题。 */
+  const pageTitle = ref('')
+
+  function setPageTitle(title: string) {
+    pageTitle.value = title
+  }
 
   async function login(username: string, password: string) {
     const result = await loginApi(username, password)
@@ -36,5 +42,5 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
-  return { token, user, menus, login, loadMenus, loadProfile, logout }
+  return { token, user, menus, pageTitle, setPageTitle, login, loadMenus, loadProfile, logout }
 })

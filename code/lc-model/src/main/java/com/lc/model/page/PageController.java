@@ -32,6 +32,11 @@ public class PageController {
         return R.ok(pageService.list(appId, entityId, type, keyword));
     }
 
+    @GetMapping("/by-code")
+    public R<PageService.PageDetail> detailByCode(@RequestParam("code") String code) {
+        return R.ok(pageService.detailByCode(code));
+    }
+
     @GetMapping("/{id}")
     public R<PageService.PageDetail> detail(@PathVariable("id") Long id) {
         return R.ok(pageService.detail(id));

@@ -73,6 +73,23 @@ public class PageService {
         return new PageDetail(row, pageMapper.findConfig(tenantId, id));
     }
 
+    /** 运行时按编码取页面定义：停用或已删除的页面一律不可访问。 */
+    public PageDetail detailByCode(String code) {
+        Long tenantId = UserContext.tenantId();
+        String value = code == null ? "" : code.trim();
+        if (value.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "页面编码不能为空");
+        }
+        PageRow row = pageMapper.findByCode(tenantId, value);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面不存在");
+        }
+        if (row.status() == null || row.status() != 1) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面已停用");
+        }
+        return new PageDetail(row, pageMapper.findConfig(tenantId, row.id()));
+    }
+
     @Transactional
     public Long create(Long entityId, PageForm form) {
         adminGuard.requireAdmin();
