@@ -31,7 +31,10 @@ public class ViewService {
     private static final Pattern CODE = Pattern.compile("^[a-z][a-z0-9_]{1,40}$");
     private static final Set<String> TYPES = Set.of("LIST");
     private static final Set<String> SORT_DIRS = Set.of("asc", "desc");
+    private static final Set<String> FILTER_OPS = Set.of(
+            "eq", "ne", "like", "gt", "ge", "lt", "le", "in", "isnull", "notnull");
     private static final int MAX_COLUMNS = 50;
+    private static final int MAX_FILTERS = 10;
 
     private final ViewMapper viewMapper;
     private final EntityMapper entityMapper;
@@ -275,6 +278,37 @@ public class ViewService {
             int size = root.path("pageSize").asInt(20);
             if (size < 5 || size > 200) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "每页条数必须在 5~200 之间");
+            }
+        }
+        JsonNode filters = root.get("filters");
+        if (filters != null && !filters.isNull()) {
+            if (!filters.isArray()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "视图筛选条件 filters 必须是数组");
+            }
+            if (filters.size() > MAX_FILTERS) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件不能超过 " + MAX_FILTERS + " 条");
+            }
+            for (JsonNode f : filters) {
+                if (!f.isObject()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件必须是对象");
+                }
+                String field = f.path("field").asText("").trim();
+                if (field.isEmpty()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件的 field 不能为空");
+                }
+                if (!"id".equals(field) && !types.containsKey(field)) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 不在实体中");
+                }
+                String op = f.path("op").asText("eq").trim().toLowerCase();
+                if (!FILTER_OPS.contains(op)) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "不支持的筛选操作符：" + op);
+                }
+                if (!"isnull".equals(op) && !"notnull".equals(op)) {
+                    String value = f.path("value").asText("");
+                    if (value.isBlank()) {
+                        throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 的值不能为空");
+                    }
+                }
             }
         }
     }

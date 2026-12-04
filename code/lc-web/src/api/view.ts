@@ -27,12 +27,18 @@ export interface ViewColumn {
   sortable?: boolean
 }
 
+export interface ViewFilter {
+  field: string
+  op: string
+  value?: string
+}
+
 export interface ViewConfig {
   viewVersion?: string
   columns: ViewColumn[]
   sort?: { field: string; order: string }
   pageSize?: number
-  filters?: unknown[]
+  filters?: ViewFilter[]
 }
 
 export function fetchViews(entityId: number, keyword?: string): Promise<ViewRow[]> {

@@ -13,6 +13,8 @@ export interface PageQuery {
   keyword?: string
   sortField?: string
   sortOrder?: 'asc' | 'desc'
+  /** 视图 id：服务端按该视图配置的 filters 下推筛选条件 */
+  viewId?: number
 }
 
 export function fetchDataList(entityId: number, query: PageQuery = {}): Promise<DataPage> {
@@ -21,7 +23,8 @@ export function fetchDataList(entityId: number, query: PageQuery = {}): Promise<
       page: query.page ?? 1,
       size: query.size ?? 20,
       ...(query.keyword ? { keyword: query.keyword } : {}),
-      ...(query.sortField ? { sortField: query.sortField, sortOrder: query.sortOrder ?? 'asc' } : {})
+      ...(query.sortField ? { sortField: query.sortField, sortOrder: query.sortOrder ?? 'asc' } : {}),
+      ...(query.viewId ? { viewId: query.viewId } : {})
     }
   })
 }

@@ -29,6 +29,13 @@
           </div>
         </el-card>
 
+        <div v-if="activeFilters.length" class="filter-chips">
+          <span class="chips-label">视图条件</span>
+          <el-tag v-for="(f, i) in activeFilters" :key="i" type="info" effect="plain" size="small" class="chip">
+            {{ filterText(f) }}
+          </el-tag>
+        </div>
+
         <el-card shadow="never" class="table-card">
           <el-table v-loading="loading" :data="rows" border stripe>
             <el-table-column
@@ -147,6 +154,30 @@ const model = ref<Record<string, unknown>>({})
 const formModel = ref<Record<string, unknown>>({})
 const rendererRef = ref<InstanceType<typeof FormRenderer> | null>(null)
 const dialogRendererRef = ref<InstanceType<typeof FormRenderer> | null>(null)
+
+const FILTER_OP_TEXT: Record<string, string> = {
+  eq: '=',
+  ne: '≠',
+  like: '包含',
+  gt: '>',
+  ge: '≥',
+  lt: '<',
+  le: '≤',
+  in: '属于',
+  isnull: '为空',
+  notnull: '不为空'
+}
+
+// 视图配置里的筛选条件由服务端下推，这里只做展示，让用户知道当前列表不是全量数据。
+const activeFilters = computed(() => (viewConfig.value?.filters || []).filter(f => f && f.field))
+
+function filterText(f: { field: string; op: string; value?: string }) {
+  const col = columns.value.find(c => c.field === f.field)
+  const label = col?.label || (f.field === 'id' ? '主键' : f.field)
+  const op = FILTER_OP_TEXT[f.op] || f.op
+  if (f.op === 'isnull' || f.op === 'notnull') return `${label} ${op}`
+  return `${label} ${op} ${f.value ?? ''}`
+}
 
 const code = computed(() => String(route.params.code || ''))
 
@@ -303,7 +334,8 @@ async function loadRows(target?: number) {
     const data = await fetchDataList(page.value.entityId, {
       page: pageNo.value,
       size: size.value,
-      keyword: keyword.value
+      keyword: keyword.value,
+      viewId: page.value.viewId || undefined
     })
     rows.value = data.rows
     total.value = data.total
@@ -408,6 +440,17 @@ onMounted(loadPage)
 .code { font-size: 12px; color: #a2a6ad; font-family: Consolas, monospace; }
 .flex-1 { flex: 1; }
 .table-card { flex: 1; overflow: auto; }
+.filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+.filter-chips .chips-label {
+  font-size: 13px;
+  color: #909399;
+}
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 .empty-text { color: #909399; font-size: 13px; }
 .error-box { padding-top: 80px; }

@@ -31,8 +31,9 @@ public class DataController {
                                                    @RequestParam(value = "size", defaultValue = "20") int size,
                                                    @RequestParam(value = "keyword", required = false) String keyword,
                                                    @RequestParam(value = "sortField", required = false) String sortField,
-                                                   @RequestParam(value = "sortOrder", required = false) String sortOrder) {
-        return R.ok(dataService.page(entityId, page, size, keyword, sortField, sortOrder));
+                                                   @RequestParam(value = "sortOrder", required = false) String sortOrder,
+                                                   @RequestParam(value = "viewId", required = false) Long viewId) {
+        return R.ok(dataService.page(entityId, page, size, keyword, sortField, sortOrder, viewId));
     }
 
     @GetMapping("/{entityId}/{id}")

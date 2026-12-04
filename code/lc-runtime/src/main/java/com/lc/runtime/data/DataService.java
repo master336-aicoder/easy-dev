@@ -7,6 +7,9 @@ import com.lc.common.exception.BizException;
 import com.lc.runtime.meta.EntityMeta;
 import com.lc.runtime.meta.FieldMeta;
 import com.lc.runtime.meta.MetaMapper;
+import com.lc.runtime.meta.ViewMeta;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,9 +31,14 @@ public class DataService {
     private static final Pattern COLUMN_PATTERN = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
     private static final Set<String> NUMERIC_TYPES = Set.of("INT", "BIGINT", "DECIMAL", "REF");
     private static final Set<String> DATE_TYPES = Set.of("DATE", "DATETIME");
+    private static final Set<String> FILTER_OPS = Set.of(
+            "eq", "ne", "like", "gt", "ge", "lt", "le", "in", "isnull", "notnull");
+    private static final int MAX_FILTERS = 10;
+    private static final int MAX_IN_VALUES = 50;
 
     private final MetaMapper metaMapper;
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public DataService(MetaMapper metaMapper, JdbcTemplate jdbcTemplate) {
         this.metaMapper = metaMapper;
@@ -68,7 +76,7 @@ public class DataService {
     }
 
     public PageResult<Map<String, Object>> page(Long entityId, int page, int size, String keyword,
-                                               String sortField, String sortOrder) {
+                                               String sortField, String sortOrder, Long viewId) {
         Ctx ctx = context(entityId);
         Long tenantId = UserContext.tenantId();
         int p = Math.max(page, 1);
@@ -92,6 +100,7 @@ public class DataService {
                 where.append(" AND (").append(String.join(" OR ", conds)).append(")");
             }
         }
+        applyViewFilters(ctx, tenantId, viewId, where, args);
 
         Integer total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM " + ctx.table() + where, Integer.class, args.toArray());
@@ -102,6 +111,128 @@ public class DataService {
                 "SELECT " + selectColumns(ctx) + " FROM " + ctx.table() + where
                         + " ORDER BY " + orderBy(ctx, sortField, sortOrder) + " LIMIT ? OFFSET ?", pageArgs.toArray());
         return PageResult.of(total == null ? 0L : total, p, s, rows);
+    }
+
+    /**
+     * 视图筛选条件下推：视图配置里的 filters 在服务端拼成 WHERE，
+     * 字段名走元数据白名单、操作符走枚举、值全部占位符，绝不拼接外部字符串。
+     */
+    private void applyViewFilters(Ctx ctx, Long tenantId, Long viewId, StringBuilder where, List<Object> args) {
+        if (viewId == null) {
+            return;
+        }
+        ViewMeta view = metaMapper.findViewById(tenantId, viewId);
+        if (view == null || view.configJson() == null || view.configJson().isBlank()) {
+            return;
+        }
+        // 视图必须属于当前实体，避免用 A 实体的视图筛选 B 实体的表
+        if (view.entityId() == null || !view.entityId().equals(ctx.entity().id())) {
+            return;
+        }
+        JsonNode filters;
+        try {
+            filters = objectMapper.readTree(view.configJson()).get("filters");
+        } catch (Exception e) {
+            return;
+        }
+        if (filters == null || !filters.isArray()) {
+            return;
+        }
+        int applied = 0;
+        for (JsonNode f : filters) {
+            if (applied >= MAX_FILTERS) {
+                break;
+            }
+            String field = f.path("field").asText("").trim();
+            String op = f.path("op").asText("eq").trim().toLowerCase();
+            if (field.isEmpty() || !FILTER_OPS.contains(op)) {
+                continue;
+            }
+            String column;
+            FieldMeta meta = null;
+            if ("id".equalsIgnoreCase(field)) {
+                column = "id";
+            } else {
+                meta = ctx.byCode().get(field);
+                if (meta == null) {
+                    continue;
+                }
+                column = columnOf(meta);
+                if (!COLUMN_PATTERN.matcher(column).matches()) {
+                    continue;
+                }
+            }
+            String raw = f.path("value").asText("");
+            switch (op) {
+                case "isnull" -> where.append(" AND ").append(column).append(" IS NULL");
+                case "notnull" -> where.append(" AND ").append(column).append(" IS NOT NULL");
+                case "in" -> {
+                    List<String> parts = new ArrayList<>();
+                    for (String s : raw.split(",")) {
+                        String v = s.trim();
+                        if (!v.isEmpty() && parts.size() < MAX_IN_VALUES) {
+                            parts.add(v);
+                        }
+                    }
+                    if (parts.isEmpty()) {
+                        continue;
+                    }
+                    where.append(" AND ").append(column).append(" IN (")
+                            .append(String.join(", ", parts.stream().map(p -> "?").toList())).append(")");
+                    for (String p : parts) {
+                        args.add(coerceFilterValue(meta, p));
+                    }
+                }
+                default -> {
+                    if (raw.isBlank()) {
+                        continue;
+                    }
+                    String sqlOp = switch (op) {
+                        case "ne" -> "<>";
+                        case "like" -> "LIKE";
+                        case "gt" -> ">";
+                        case "ge" -> ">=";
+                        case "lt" -> "<";
+                        case "le" -> "<=";
+                        default -> "=";
+                    };
+                    where.append(" AND ").append(column).append(" ").append(sqlOp).append(" ?");
+                    args.add("like".equals(op) ? "%" + raw.trim() + "%" : coerceFilterValue(meta, raw));
+                }
+            }
+            applied++;
+        }
+    }
+
+    /** 筛选值按字段类型转换；转换失败时按字符串比较（不阻断查询）。 */
+    private Object coerceFilterValue(FieldMeta meta, String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (meta == null) {
+            try {
+                return Long.valueOf(value);
+            } catch (NumberFormatException e) {
+                return value;
+            }
+        }
+        String type = meta.dataType() == null ? "STRING" : meta.dataType().toUpperCase();
+        try {
+            switch (type) {
+                case "INT":
+                case "BIGINT":
+                case "REF":
+                    return Long.valueOf(value);
+                case "DECIMAL":
+                    return new BigDecimal(value);
+                case "BOOL": {
+                    String v = value.toLowerCase();
+                    return ("1".equals(v) || "true".equals(v) || "是".equals(v)) ? 1 : 0;
+                }
+                default:
+                    return value;
+            }
+        } catch (RuntimeException e) {
+            return value;
+        }
     }
 
     /**

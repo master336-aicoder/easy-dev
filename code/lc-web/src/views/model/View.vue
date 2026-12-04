@@ -129,6 +129,27 @@
               </el-select>
             </el-form-item>
           </div>
+
+          <el-divider content-position="left">筛选条件（保存后运行时生效）</el-divider>
+          <div v-for="(f, i) in filters" :key="i" class="filter-row">
+            <el-select v-model="f.field" placeholder="字段" style="width: 190px" filterable>
+              <el-option label="主键 id" value="id" />
+              <el-option v-for="col in columns" :key="col.field" :label="col.label || col.field" :value="col.field" />
+            </el-select>
+            <el-select v-model="f.op" style="width: 140px">
+              <el-option v-for="o in FILTER_OPS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+            <el-input
+              v-if="f.op !== 'isnull' && f.op !== 'notnull'"
+              v-model="f.value"
+              :placeholder="f.op === 'in' ? '多个值用逗号分隔' : '值'"
+              style="width: 240px"
+            />
+            <el-button link type="danger" @click="removeFilter(i)">删除</el-button>
+          </div>
+          <el-button link type="primary" :disabled="filters.length >= 10" @click="addFilter">
+            + 添加筛选条件（最多 10 条）
+          </el-button>
         </el-tab-pane>
 
         <el-tab-pane label="实时预览" name="preview">
@@ -175,6 +196,7 @@ import {
   updateViewStatus,
   type ViewColumn,
   type ViewConfig,
+  type ViewFilter,
   type ViewRow
 } from '@/api/view'
 
@@ -199,6 +221,30 @@ const columns = ref<(ViewColumn & { sortable: boolean })[]>([])
 const sortField = ref('id')
 const sortOrder = ref('desc')
 const pageSize = ref(20)
+
+const FILTER_OPS = [
+  { label: '等于', value: 'eq' },
+  { label: '不等于', value: 'ne' },
+  { label: '包含', value: 'like' },
+  { label: '大于', value: 'gt' },
+  { label: '大于等于', value: 'ge' },
+  { label: '小于', value: 'lt' },
+  { label: '小于等于', value: 'le' },
+  { label: '在列表中', value: 'in' },
+  { label: '为空', value: 'isnull' },
+  { label: '不为空', value: 'notnull' }
+]
+
+const filters = ref<ViewFilter[]>([])
+
+function addFilter() {
+  if (filters.value.length >= 10) return
+  filters.value.push({ field: columns.value[0]?.field || 'id', op: 'eq', value: '' })
+}
+
+function removeFilter(index: number) {
+  filters.value.splice(index, 1)
+}
 
 const previewRows = ref<Record<string, unknown>[]>([])
 const previewLoading = ref(false)
@@ -258,6 +304,7 @@ async function openCreate() {
   sortField.value = 'id'
   sortOrder.value = 'desc'
   pageSize.value = 20
+  filters.value = []
   tab.value = 'columns'
   await resetColumns()
   previewRows.value = []
@@ -275,6 +322,7 @@ async function openEdit(row: ViewRow) {
   sortField.value = 'id'
   sortOrder.value = 'desc'
   pageSize.value = 20
+  filters.value = []
   let cfg: ViewConfig | null = null
   try {
     cfg = detail.configJson ? (JSON.parse(detail.configJson) as ViewConfig) : null
@@ -292,6 +340,9 @@ async function openEdit(row: ViewRow) {
     sortField.value = cfg.sort?.field || 'id'
     sortOrder.value = cfg.sort?.order || 'desc'
     pageSize.value = cfg.pageSize || 20
+    filters.value = Array.isArray(cfg.filters)
+      ? cfg.filters.map(f => ({ field: f.field, op: f.op || 'eq', value: f.value ?? '' }))
+      : []
   } else {
     await resetColumns()
   }
@@ -318,7 +369,11 @@ async function loadPreviewData() {
   if (!entityId.value) return
   previewLoading.value = true
   try {
-    const page = await fetchDataList(entityId.value, { page: 1, size: Math.min(pageSize.value, 10) })
+    const page = await fetchDataList(entityId.value, {
+      page: 1,
+      size: Math.min(pageSize.value, 10),
+      viewId: form.id || undefined
+    })
     previewRows.value = page.rows || []
   } catch (e) {
     previewRows.value = []
@@ -343,7 +398,7 @@ function buildConfig(): string {
       sortable: c.sortable
     })),
     pageSize: pageSize.value,
-    filters: []
+    filters: filters.value.map(f => ({ field: f.field, op: f.op, value: f.value ?? '' }))
   }
   if (sortField.value) {
     cfg.sort = { field: sortField.value, order: sortOrder.value }
@@ -359,6 +414,13 @@ async function submit() {
   }
   if (!columns.value.length) {
     ElMessage.warning('列配置不能为空')
+    return
+  }
+  const badFilter = filters.value.find(
+    f => !f.field || !f.op || (!['isnull', 'notnull'].includes(f.op) && !String(f.value ?? '').trim())
+  )
+  if (badFilter) {
+    ElMessage.warning('请补全筛选条件的字段、操作符与值')
     return
   }
   saving.value = true
@@ -444,6 +506,12 @@ onMounted(loadApps)
   flex-wrap: wrap;
 }
 .form-row :deep(.el-form-item) {
+  margin-bottom: 8px;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .designer {

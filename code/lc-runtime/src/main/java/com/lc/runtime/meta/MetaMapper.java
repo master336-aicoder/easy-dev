@@ -22,4 +22,9 @@ public interface MetaMapper {
             + " required, unique_flag, default_value, dict_code, ref_entity_id, sort"
             + " FROM lc_field WHERE tenant_id = #{tenantId} AND entity_id = #{entityId} ORDER BY sort, id")
     List<FieldMeta> listFields(@Param("tenantId") Long tenantId, @Param("entityId") Long entityId);
+
+    /** 视图配置（只取启用的视图）；找不到时返回 null，调用方忽略筛选条件。 */
+    @Select("SELECT entity_id, config_json FROM lc_view"
+            + " WHERE tenant_id = #{tenantId} AND id = #{id} AND status = 1 AND deleted = 0")
+    ViewMeta findViewById(@Param("tenantId") Long tenantId, @Param("id") Long id);
 }
