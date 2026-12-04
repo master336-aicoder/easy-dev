@@ -36,6 +36,15 @@ export interface PageConfig {
   labelWidth?: number
   showFooter?: boolean
   submitText?: string
+  menu?: PageMenuConfig
+}
+
+/** 页面挂菜单配置：enabled 为 true 时保存页面会同步写入一条 PAGE 菜单。 */
+export interface PageMenuConfig {
+  enabled?: boolean
+  parentId?: number
+  sort?: number
+  icon?: string
 }
 
 export interface PagePayload {

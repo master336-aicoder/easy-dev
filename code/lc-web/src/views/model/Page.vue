@@ -101,6 +101,28 @@
             <el-form-item label="页面标题">
               <el-input v-model="config.title" style="width: 280px" placeholder="显示在页面顶部" />
             </el-form-item>
+            <el-divider content-position="left">挂到菜单</el-divider>
+            <el-form-item label="挂到菜单">
+              <el-switch v-model="menuEnabled" />
+              <span class="hint-inline">开启后保存页面会在侧边栏生成一条菜单</span>
+            </el-form-item>
+            <template v-if="menuEnabled">
+              <el-form-item label="上级目录">
+                <el-tree-select
+                  v-model="menuParentId"
+                  :data="menuOptions"
+                  check-strictly
+                  clearable
+                  placeholder="不选则挂为一级菜单"
+                  style="width: 280px"
+                  :props="{ label: 'name', children: 'children' }"
+                  node-key="id"
+                />
+              </el-form-item>
+              <el-form-item label="菜单排序">
+                <el-input-number v-model="menuSort" :min="0" :max="999" :step="10" />
+              </el-form-item>
+            </template>
             <template v-if="form.type === 'LIST'">
               <el-form-item label="搜索框">
                 <el-switch v-model="config.showSearch" />
@@ -178,6 +200,7 @@ import { fetchEntities, fetchEntity, type EntityRow } from '@/api/entity'
 import { fetchForms, fetchFormSchema, type FormRow } from '@/api/form'
 import { fetchView, fetchViews, type ViewRow } from '@/api/view'
 import { fetchDataList } from '@/api/runtime'
+import { fetchMenuTree, type MenuNode } from '@/api/menu'
 import {
   createPage,
   deletePage,
@@ -234,6 +257,23 @@ const config = reactive<PageConfig>({
   labelWidth: 120,
   submitText: '保存'
 })
+
+const menuEnabled = ref(false)
+const menuParentId = ref<number | null>(null)
+const menuSort = ref(90)
+const menuTree = ref<MenuNode[]>([])
+
+/** 只保留目录节点，页面/按钮不能当父级。 */
+function toDirTree(nodes: MenuNode[]): MenuNode[] {
+  const out: MenuNode[] = []
+  for (const n of nodes || []) {
+    if (n.type !== 'DIR') continue
+    out.push({ ...n, children: toDirTree(n.children || []) })
+  }
+  return out
+}
+
+const menuOptions = computed(() => toDirTree(menuTree.value))
 
 const viewName = computed(() => {
   const v = views.value.find(x => x.id === form.viewId)
@@ -294,6 +334,14 @@ async function loadRefs() {
   forms.value = await fetchForms(entityId.value)
 }
 
+async function loadMenuTree() {
+  try {
+    menuTree.value = await fetchMenuTree()
+  } catch (e) {
+    menuTree.value = []
+  }
+}
+
 function applyConfig(text: string | null) {
   const base: PageConfig = {
     title: '', showSearch: true, searchPlaceholder: '关键字搜索', showCreate: true,
@@ -308,6 +356,10 @@ function applyConfig(text: string | null) {
     }
   }
   Object.assign(config, base, parsed)
+  const menu = parsed.menu || {}
+  menuEnabled.value = !!menu.enabled
+  menuParentId.value = menu.parentId && menu.parentId > 0 ? menu.parentId : null
+  menuSort.value = typeof menu.sort === 'number' ? menu.sort : 90
 }
 
 function configJson(): string {
@@ -329,6 +381,12 @@ function configJson(): string {
     payload.submitText = config.submitText || '保存'
     payload.showFooter = true
   }
+  payload.menu = {
+    enabled: !!menuEnabled.value,
+    parentId: menuParentId.value || 0,
+    sort: menuSort.value ?? 90,
+    icon: 'Menu'
+  }
   return JSON.stringify(payload)
 }
 
@@ -343,6 +401,7 @@ async function openCreate() {
   form.remark = ''
   tab.value = 'config'
   await loadRefs()
+  await loadMenuTree()
   const def = views.value.find(v => v.isDefault === 1) || views.value[0]
   if (def) form.viewId = def.id
   const createForm = forms.value.find(f => f.mode === 'CREATE')
@@ -358,6 +417,7 @@ async function openEdit(row: PageRow) {
   const detail = await fetchPage(row.id)
   entityId.value = detail.page.entityId
   await loadRefs()
+  await loadMenuTree()
   form.id = detail.page.id
   form.code = detail.page.code
   form.name = detail.page.name
@@ -462,10 +522,10 @@ async function submit() {
     }
     if (form.id) {
       await updatePage(form.id, payload)
-      ElMessage.success('已保存')
+      ElMessage.success(menuEnabled.value ? '已保存，菜单已同步（刷新页面后生效）' : '已保存')
     } else {
       await createPage(entityId.value, payload)
-      ElMessage.success('已新建')
+      ElMessage.success(menuEnabled.value ? '已新建，菜单已同步（刷新页面后生效）' : '已新建')
     }
     drawerVisible.value = false
     await load()

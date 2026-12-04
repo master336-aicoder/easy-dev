@@ -36,15 +36,17 @@ public class PageService {
     private static final int MAX_TITLE = 100;
 
     private final PageMapper pageMapper;
+    private final PageMenuMapper pageMenuMapper;
     private final EntityMapper entityMapper;
     private final ViewMapper viewMapper;
     private final FormMapper formMapper;
     private final AdminGuard adminGuard;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public PageService(PageMapper pageMapper, EntityMapper entityMapper, ViewMapper viewMapper,
-                       FormMapper formMapper, AdminGuard adminGuard) {
+    public PageService(PageMapper pageMapper, PageMenuMapper pageMenuMapper, EntityMapper entityMapper,
+                       ViewMapper viewMapper, FormMapper formMapper, AdminGuard adminGuard) {
         this.pageMapper = pageMapper;
+        this.pageMenuMapper = pageMenuMapper;
         this.entityMapper = entityMapper;
         this.viewMapper = viewMapper;
         this.formMapper = formMapper;
@@ -113,7 +115,7 @@ public class PageService {
         if (config == null || config.isBlank()) {
             config = buildDefaultConfig(type, requireName(form.name()), formId != null);
         } else {
-            validateConfig(config);
+            validateConfig(tenantId, config);
         }
 
         PageCommand cmd = new PageCommand();
@@ -131,6 +133,7 @@ public class PageService {
         cmd.setCreatedBy(userId);
         cmd.setUpdatedBy(userId);
         pageMapper.insert(cmd);
+        syncMenu(tenantId, code, cmd.getName(), config, true);
         return cmd.getId();
     }
 
@@ -153,7 +156,7 @@ public class PageService {
         if (config == null || config.isBlank()) {
             config = pageMapper.findConfig(tenantId, id);
         } else {
-            validateConfig(config);
+            validateConfig(tenantId, config);
         }
         PageCommand cmd = new PageCommand();
         cmd.setTenantId(tenantId);
@@ -166,6 +169,7 @@ public class PageService {
         cmd.setRemark(trimToNull(form.remark(), 255, "备注"));
         cmd.setUpdatedBy(userId);
         pageMapper.update(cmd);
+        syncMenu(tenantId, row.code(), cmd.getName(), cmd.getConfigJson(), row.status() != null && row.status() == 1);
     }
 
     public void updateStatus(Long id, Integer status) {
@@ -179,16 +183,23 @@ public class PageService {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面不存在");
         }
         pageMapper.updateStatus(tenantId, id, status, userId);
+        PageRow row = pageMapper.findById(tenantId, id);
+        if (row != null) {
+            syncMenu(tenantId, row.code(), row.name(), pageMapper.findConfig(tenantId, id), status == 1);
+        }
     }
 
     public void delete(Long id) {
         adminGuard.requireAdmin();
         Long tenantId = UserContext.tenantId();
         Long userId = UserContext.require().userId();
-        if (pageMapper.findById(tenantId, id) == null) {
+        PageRow row = pageMapper.findById(tenantId, id);
+        if (row == null) {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面不存在");
         }
+        String config = pageMapper.findConfig(tenantId, id);
         pageMapper.logicDelete(tenantId, id, userId);
+        syncMenu(tenantId, row.code(), row.name(), config, false);
     }
 
     /** 默认页面配置：列表页给搜索/新增/编辑/删除开关，表单页只给宽度与标签宽度。 */
@@ -213,8 +224,101 @@ public class PageService {
         return root.toString();
     }
 
+    /**
+     * 页面挂菜单：配置里 menu.enabled = true 时写入（或更新）一条 PAGE 菜单并授权 ADMIN；
+     * 页面停用、删除或关闭挂载时只隐藏菜单，不删行，便于再次启用。
+     */
+    private void syncMenu(Long tenantId, String code, String pageName, String configJson, boolean pageEnabled) {
+        JsonNode root = null;
+        try {
+            if (configJson != null && !configJson.isBlank()) {
+                root = objectMapper.readTree(configJson);
+            }
+        } catch (Exception ignored) {
+            root = null;
+        }
+        JsonNode menu = root == null ? null : root.get("menu");
+        boolean enabled = menu != null && menu.isObject() && menu.path("enabled").asBoolean(false);
+        long parentId = menu != null && menu.isObject() ? menu.path("parentId").asLong(0) : 0L;
+        int sort = menu != null && menu.isObject() ? menu.path("sort").asInt(90) : 90;
+        String icon = menu != null && menu.isObject() && menu.path("icon").isTextual()
+                ? menu.path("icon").asText() : "Menu";
+
+        String menuCode = "page_" + code;
+        PageMenuRow existing = pageMenuMapper.findByCode(tenantId, menuCode);
+        int visible = enabled && pageEnabled ? 1 : 0;
+
+        if (existing == null) {
+            if (!enabled) {
+                return;
+            }
+            PageMenuCommand cmd = new PageMenuCommand();
+            cmd.setId(pageMenuMapper.nextId());
+            cmd.setTenantId(tenantId);
+            cmd.setParentId(parentId);
+            cmd.setCode(menuCode);
+            cmd.setName(pageName);
+            cmd.setPath("/page/" + code);
+            cmd.setIcon(icon);
+            cmd.setSort(sort);
+            cmd.setVisible(visible);
+            pageMenuMapper.insert(cmd);
+            grantAdmin(tenantId, cmd.getId());
+            return;
+        }
+
+        PageMenuCommand cmd = new PageMenuCommand();
+        cmd.setTenantId(tenantId);
+        cmd.setId(existing.id());
+        cmd.setParentId(parentId);
+        cmd.setName(pageName);
+        cmd.setPath("/page/" + code);
+        cmd.setIcon(icon);
+        cmd.setSort(sort);
+        pageMenuMapper.update(cmd);
+        pageMenuMapper.updateVisible(tenantId, existing.id(), visible);
+        if (enabled) {
+            grantAdmin(tenantId, existing.id());
+        }
+    }
+
+    private void grantAdmin(Long tenantId, Long menuId) {
+        Long roleId = pageMenuMapper.findAdminRoleId(tenantId);
+        if (roleId != null) {
+            pageMenuMapper.grantRole(roleId, menuId);
+        }
+    }
+
+    /** 校验 menu 配置段：父菜单必须是启用的目录，排序 0~999，图标不超过 64 字符。 */
+    private void validateMenu(Long tenantId, JsonNode root) {
+        JsonNode menu = root.get("menu");
+        if (menu == null || menu.isNull()) {
+            return;
+        }
+        if (!menu.isObject()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "menu 必须是 JSON 对象");
+        }
+        long parentId = menu.path("parentId").asLong(0);
+        if (parentId < 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "父菜单不合法");
+        }
+        if (parentId > 0 && pageMenuMapper.countDir(tenantId, parentId) == 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "父菜单不存在或不是启用的目录");
+        }
+        if (menu.has("sort")) {
+            int sort = menu.path("sort").asInt(0);
+            if (sort < 0 || sort > 999) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "菜单排序必须在 0~999 之间");
+            }
+        }
+        JsonNode icon = menu.get("icon");
+        if (icon != null && icon.isTextual() && icon.asText().length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "菜单图标不能超过 64 个字符");
+        }
+    }
+
     /** 校验页面配置：只做区间与枚举白名单，未知键原样保留。 */
-    public void validateConfig(String configJson) {
+    public void validateConfig(Long tenantId, String configJson) {
         JsonNode root;
         try {
             root = objectMapper.readTree(configJson);
@@ -224,6 +328,7 @@ public class PageService {
         if (root == null || !root.isObject()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "页面配置必须是 JSON 对象");
         }
+        validateMenu(tenantId, root);
         JsonNode title = root.get("title");
         if (title != null && title.isTextual() && title.asText().length() > MAX_TITLE) {
             throw new BizException(ErrorCode.BAD_REQUEST, "页面标题不能超过 " + MAX_TITLE + " 个字符");
