@@ -84,6 +84,18 @@ public class EntityController {
         return R.ok(releaseService.history(id));
     }
 
+    /** 预览元数据与物理表的结构差异，不执行。 */
+    @GetMapping("/{id}/structure")
+    public R<ReleaseService.StructurePlan> structure(@PathVariable("id") Long id) {
+        return R.ok(releaseService.planStructure(id));
+    }
+
+    /** 应用结构变更：把已审批的元数据 ALTER 到物理表。 */
+    @PostMapping("/{id}/structure/apply")
+    public R<ReleaseService.PublishResult> applyStructure(@PathVariable("id") Long id) {
+        return R.ok(releaseService.applyStructure(id));
+    }
+
     private static EntityService.EntityForm toForm(EntityRequest req) {
         List<EntityService.EntityForm.FieldForm> fields = req.fields() == null ? List.of()
                 : req.fields().stream()

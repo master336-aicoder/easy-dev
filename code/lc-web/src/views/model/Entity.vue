@@ -47,10 +47,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="remark" label="说明" min-width="150" show-overflow-tooltip />
-      <el-table-column label="操作" width="390" fixed="right">
+      <el-table-column label="操作" width="470" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">字段设计</el-button>
           <el-button link type="success" @click="openPublish(row)">发布</el-button>
+          <el-button link type="primary" @click="openStructure(row)">结构变更</el-button>
           <el-button link type="warning" @click="openPerm(row)">数据权限</el-button>
           <el-button link type="info" @click="openHistory(row)">历史</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
@@ -197,6 +198,60 @@
         <el-button @click="publishVisible = false">关闭</el-button>
         <el-button type="primary" :loading="publishing" @click="doPublish">
           {{ publishChangetype === 'NONE' ? '重新记录发布' : '执行发布' }}
+        </el-button>
+      </template>
+    </el-drawer>
+
+    <el-drawer v-model="structureVisible" title="结构变更" size="900px">
+      <div class="publish-head">
+        <div class="publish-line">
+          <span class="label">实体</span>
+          <span>{{ structureEntityName }}</span>
+        </div>
+        <div class="publish-line">
+          <span class="label">物理表</span>
+          <code class="mono">{{ structurePlan?.tableName || '—' }}</code>
+        </div>
+        <div class="publish-line" v-if="structurePlan">
+          <span class="label">待变更</span>
+          <el-tag type="success" size="small">新增 {{ structurePlan.addCount }}</el-tag>
+          <el-tag type="warning" size="small" style="margin-left: 6px">修改 {{ structurePlan.modifyCount }}</el-tag>
+          <el-tag type="info" size="small" style="margin-left: 6px">保留 {{ structurePlan.extraCount }}</el-tag>
+        </div>
+      </div>
+      <el-alert v-if="structurePlan && !structurePlan.tableExists" type="warning" :closable="false"
+                title="物理表尚未创建，请先在「发布」里建表" show-icon />
+      <el-alert v-else-if="structurePlan && structurePlan.upToDate && structurePlan.extraCount === 0"
+                type="success" :closable="false" title="物理表结构与元数据一致，无需变更" show-icon />
+      <el-alert v-else-if="structurePlan && structurePlan.upToDate" type="info" :closable="false"
+                title="没有待执行的 DDL；下表「保留」列是已下线字段的物理列，按只加不删策略留着" show-icon />
+      <el-alert v-else type="warning" :closable="false" show-icon
+                title="应用后会把元数据声明的类型/长度真正 ALTER 到物理列，请确认变更内容" />
+
+      <el-table v-loading="structureLoading" :data="structurePlan?.changes || []" border size="small"
+                style="margin-top: 14px">
+        <el-table-column prop="column" label="物理列" width="150" />
+        <el-table-column prop="currentDefinition" label="当前定义" min-width="160">
+          <template #default="{ row }">{{ row.currentDefinition || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="targetDefinition" label="目标定义" min-width="180">
+          <template #default="{ row }">{{ row.targetDefinition || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="动作" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag :type="actionTagType(row.action)" size="small">{{ row.action }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="note" label="说明" min-width="180" show-overflow-tooltip />
+        <template #empty><el-empty description="暂无结构差异" :image-size="70" /></template>
+      </el-table>
+
+      <div class="ddl-title">即将执行的 DDL</div>
+      <pre class="ddl-box">{{ structureDdl }}</pre>
+      <template #footer>
+        <el-button @click="structureVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="applying" :disabled="!canApplyStructure" @click="doApplyStructure">
+          应用变更
         </el-button>
       </template>
     </el-drawer>
@@ -453,18 +508,21 @@ import {
 import {
   FIELD_TYPES,
   PK_STRATEGIES,
+  applyStructure,
   createEntity,
   deleteEntity,
   fetchDdl,
   fetchEntities,
   fetchEntity,
   fetchReleases,
+  fetchStructure,
   publishEntity,
   updateEntity,
   updateEntityStatus,
   type EntityRow,
   type FieldItem,
-  type ReleaseRow
+  type ReleaseRow,
+  type StructurePlan
 } from '@/api/entity'
 
 const route = useRoute()
@@ -508,6 +566,27 @@ const releases = ref<ReleaseRow[]>([])
 const historyDdlVisible = ref(false)
 const historyDdl = ref('')
 const historyDdlTitle = ref('')
+
+// ---- 结构变更（元数据 -> 物理表）----
+const structureVisible = ref(false)
+const structureLoading = ref(false)
+const applying = ref(false)
+const structureTargetId = ref(0)
+const structureEntityName = ref('')
+const structurePlan = ref<StructurePlan | null>(null)
+
+const structureDdl = computed(() => {
+  const plan = structurePlan.value
+  if (!plan) return '加载中…'
+  if (!plan.tableExists) return '-- 物理表尚未创建，请先发布'
+  if (!plan.statements || plan.statements.length === 0) return '-- 无需执行的 DDL'
+  return plan.statements.join(';\n\n')
+})
+
+const canApplyStructure = computed(() => {
+  const plan = structurePlan.value
+  return !!plan && plan.tableExists && !plan.upToDate && !applying.value
+})
 
 const lockedFields = ref<string[]>([])
 
@@ -869,6 +948,40 @@ async function doPublish() {
 async function openHistory(row: EntityRow) {
   releases.value = await fetchReleases(row.id)
   historyVisible.value = true
+}
+
+// ---- 结构变更 ----
+function actionTagType(action: string) {
+  if (action === 'ADD') return 'success'
+  if (action === 'MODIFY') return 'warning'
+  return 'info'
+}
+
+async function openStructure(row: EntityRow) {
+  structureTargetId.value = row.id
+  structureEntityName.value = row.name
+  structurePlan.value = null
+  structureVisible.value = true
+  structureLoading.value = true
+  try {
+    structurePlan.value = await fetchStructure(row.id)
+  } catch (e) {
+    structurePlan.value = null
+  } finally {
+    structureLoading.value = false
+  }
+}
+
+async function doApplyStructure() {
+  applying.value = true
+  try {
+    const result = await applyStructure(structureTargetId.value)
+    ElMessage.success(`结构变更已应用：v${result.version}，执行 ${result.statements.length} 条 ALTER`)
+    structureVisible.value = false
+    await load()
+  } finally {
+    applying.value = false
+  }
 }
 
 function viewDdl(row: ReleaseRow) {

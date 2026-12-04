@@ -147,3 +147,34 @@ export function publishEntity(id: number): Promise<PublishResult> {
 export function fetchReleases(id: number): Promise<ReleaseRow[]> {
   return api.get<ReleaseRow[]>(`/model/entity/${id}/releases`)
 }
+
+export interface ColumnChange {
+  column: string
+  currentDefinition: string | null
+  targetDefinition: string | null
+  action: string
+  note: string
+}
+
+/** 元数据与物理表的结构差异。 */
+export interface StructurePlan {
+  entityId: number
+  entityCode: string
+  tableName: string
+  tableExists: boolean
+  upToDate: boolean
+  addCount: number
+  modifyCount: number
+  extraCount: number
+  changes: ColumnChange[]
+  statements: string[]
+}
+
+export function fetchStructure(id: number): Promise<StructurePlan> {
+  return api.get<StructurePlan>(`/model/entity/${id}/structure`)
+}
+
+/** 把已审批的元数据 ALTER 到物理表。 */
+export function applyStructure(id: number): Promise<PublishResult> {
+  return api.post<PublishResult>(`/model/entity/${id}/structure/apply`)
+}

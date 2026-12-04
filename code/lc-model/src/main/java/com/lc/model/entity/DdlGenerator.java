@@ -119,6 +119,34 @@ public class DdlGenerator {
         return list;
     }
 
+    /** 改列定义语句：只用于把元数据声明的结构真正落到物理列上。 */
+    public String modifyColumn(String tableName, Column c) {
+        return "ALTER TABLE `" + tableName + "` MODIFY COLUMN `" + c.name() + "` "
+                + c.definition() + " COMMENT '" + escape(c.comment()) + "'";
+    }
+
+    /** 取定义里的类型段，如 `VARCHAR(255) NOT NULL` -> `VARCHAR(255)`。 */
+    static String typeOnly(String definition) {
+        String d = definition == null ? "" : definition.trim();
+        if (d.isEmpty()) {
+            return "";
+        }
+        String upper = d.toUpperCase(Locale.ROOT);
+        int cut = upper.length();
+        for (String marker : new String[]{" NOT NULL", " NULL", " DEFAULT"}) {
+            int i = upper.indexOf(marker);
+            if (i >= 0 && i < cut) {
+                cut = i;
+            }
+        }
+        return d.substring(0, cut).trim();
+    }
+
+    /** 定义里是否声明了 NOT NULL。 */
+    static boolean required(String definition) {
+        return definition != null && definition.toUpperCase(Locale.ROOT).contains("NOT NULL");
+    }
+
     private static String escape(String text) {
         return text == null ? "" : text.replace("\\", "\\\\").replace("'", "''");
     }
