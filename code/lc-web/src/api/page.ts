@@ -45,6 +45,15 @@ export interface PageMenuConfig {
   parentId?: number
   sort?: number
   icon?: string
+  roleIds?: number[]
+}
+
+/** 页面菜单的实际授权结果，供设计器回显。menuId 为空表示尚未挂菜单。 */
+export interface MenuGrant {
+  menuId: number | null
+  parentId: number | null
+  visible: number
+  roleIds: number[]
 }
 
 export interface PagePayload {
@@ -81,6 +90,10 @@ export function fetchPageConfig(id: number): Promise<string> {
 
 export function fetchDefaultPageConfig(type: PageType, title = '', withForm = false): Promise<string> {
   return api.get<string>('/model/page/default-config', { params: { type, title, withForm } })
+}
+
+export function fetchMenuGrant(id: number): Promise<MenuGrant> {
+  return api.get<MenuGrant>(`/model/page/${id}/menu-grant`)
 }
 
 export function createPage(entityId: number, payload: PagePayload): Promise<number> {

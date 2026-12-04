@@ -47,6 +47,12 @@ public class PageController {
         return R.ok(pageService.detail(id).configJson());
     }
 
+    /** 页面菜单的实际授权角色（含祖先目录自动授权结果），供设计器回显。 */
+    @GetMapping("/{id}/menu-grant")
+    public R<PageService.MenuGrant> menuGrant(@PathVariable("id") Long id) {
+        return R.ok(pageService.menuGrant(id));
+    }
+
     /** 设计器起步用：按页面类型生成一份默认配置，不落库。 */
     @GetMapping("/default-config")
     public R<String> defaultConfig(@RequestParam(value = "type", defaultValue = "LIST") String type,

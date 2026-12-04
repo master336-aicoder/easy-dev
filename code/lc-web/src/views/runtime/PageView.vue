@@ -117,7 +117,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
 import { fetchPageByCode, type PageConfig, type PageRow } from '@/api/page'
-import { fetchEntity, type FieldItem } from '@/api/entity'
+import { fetchRuntimeEntity, type FieldItem } from '@/api/entity'
 import { fetchDictItems } from '@/api/dict'
 import { fetchForms, fetchFormSchema, type FormRow } from '@/api/form'
 import { fetchView, type ViewConfig } from '@/api/view'
@@ -270,7 +270,7 @@ async function loadPage() {
 
 async function loadEntity() {
   if (!page.value) return
-  const detail = await fetchEntity(page.value.entityId)
+  const detail = await fetchRuntimeEntity(page.value.entityId)
   fields.value = detail.fields || []
   const map: Record<string, Record<string, string>> = {}
   const dictCodes = Array.from(new Set(fields.value.filter(f => f.dataType === 'DICT' && f.dictCode).map(f => f.dictCode as string)))

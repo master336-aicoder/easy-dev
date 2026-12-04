@@ -75,7 +75,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
 import { fetchApps } from '@/api/app'
-import { fetchEntities, fetchEntity, type EntityRow, type FieldItem } from '@/api/entity'
+import { fetchEntities, fetchRuntimeEntity, type EntityRow, type FieldItem } from '@/api/entity'
 import { fetchDictItems } from '@/api/dict'
 import { fetchForms, fetchFormSchema, type FormRow } from '@/api/form'
 import { fetchView, fetchViews, type ViewConfig, type ViewRow } from '@/api/view'
@@ -228,7 +228,7 @@ async function onViewChange() {
 
 async function loadEntity() {
   if (!entityId.value) return
-  const detail = await fetchEntity(entityId.value)
+  const detail = await fetchRuntimeEntity(entityId.value)
   entity.value = { name: detail.name, tableName: detail.tableName, fields: detail.fields || [] }
   await loadDictLabels(entity.value.fields)
 }

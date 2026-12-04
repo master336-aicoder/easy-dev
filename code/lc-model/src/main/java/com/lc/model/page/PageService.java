@@ -34,6 +34,7 @@ public class PageService {
     private static final Set<String> TYPES = Set.of("LIST", "FORM");
     private static final Set<String> ROW_ACTIONS = Set.of("edit", "delete", "view");
     private static final int MAX_TITLE = 100;
+    private static final int MAX_ROLES = 50;
 
     private final PageMapper pageMapper;
     private final PageMenuMapper pageMenuMapper;
@@ -58,6 +59,24 @@ public class PageService {
 
     public record PageForm(String code, String name, String type, Long viewId, Long formId,
                            String configJson, String remark) {
+    }
+
+    /** 页面菜单的实际授权角色，供设计器回显。menuId 为 null 表示尚未挂菜单。 */
+    public record MenuGrant(Long menuId, Long parentId, Integer visible, List<Long> roleIds) {
+    }
+
+    public MenuGrant menuGrant(Long pageId) {
+        Long tenantId = UserContext.tenantId();
+        PageRow row = pageMapper.findById(tenantId, pageId);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面不存在");
+        }
+        PageMenuRow menu = pageMenuMapper.findByCode(tenantId, "page_" + row.code());
+        if (menu == null) {
+            return new MenuGrant(null, null, 0, List.of());
+        }
+        return new MenuGrant(menu.id(), menu.parentId(), menu.visible(),
+                pageMenuMapper.listRoleIdsByMenu(menu.id()));
     }
 
     public List<PageRow> list(Long appId, Long entityId, String type, String keyword) {
@@ -245,6 +264,7 @@ public class PageService {
                 ? menu.path("icon").asText() : "Menu";
 
         String menuCode = "page_" + code;
+        List<Long> roleIds = menu != null && menu.isObject() ? readRoleIds(menu) : List.of();
         PageMenuRow existing = pageMenuMapper.findByCode(tenantId, menuCode);
         int visible = enabled && pageEnabled ? 1 : 0;
 
@@ -263,7 +283,7 @@ public class PageService {
             cmd.setSort(sort);
             cmd.setVisible(visible);
             pageMenuMapper.insert(cmd);
-            grantAdmin(tenantId, cmd.getId());
+            grantRoles(tenantId, cmd.getId(), roleIds, true);
             return;
         }
 
@@ -278,14 +298,63 @@ public class PageService {
         pageMenuMapper.update(cmd);
         pageMenuMapper.updateVisible(tenantId, existing.id(), visible);
         if (enabled) {
-            grantAdmin(tenantId, existing.id());
+            grantRoles(tenantId, existing.id(), roleIds, true);
         }
     }
 
-    private void grantAdmin(Long tenantId, Long menuId) {
-        Long roleId = pageMenuMapper.findAdminRoleId(tenantId);
-        if (roleId != null) {
+    /** 读 menu.roleIds：只收正整数，去重，单边上限 50 个。 */
+    private List<Long> readRoleIds(JsonNode menu) {
+        JsonNode node = menu.get("roleIds");
+        if (node == null || !node.isArray()) {
+            return List.of();
+        }
+        LinkedHashSet<Long> set = new LinkedHashSet<>();
+        for (JsonNode item : node) {
+            long id = item.asLong(0);
+            if (id > 0) {
+                set.add(id);
+            }
+            if (set.size() >= MAX_ROLES) {
+                break;
+            }
+        }
+        return List.copyOf(set);
+    }
+
+    /**
+     * 按页面配置收敛菜单授权：目标集合 = ADMIN + 配置里选中的角色。
+     * 已有但不在目标集合的授权会被撤销（页面菜单的可见范围以页面配置为准）。
+     * 每个角色同时补上祖先目录，否则子菜单会被当成顶级菜单。
+     */
+    private void grantRoles(Long tenantId, Long menuId, List<Long> roleIds, boolean cascadeAncestor) {
+        Long adminRoleId = pageMenuMapper.findAdminRoleId(tenantId);
+        LinkedHashSet<Long> target = new LinkedHashSet<>();
+        if (adminRoleId != null) {
+            target.add(adminRoleId);
+        }
+        target.addAll(roleIds);
+
+        List<Long> current = pageMenuMapper.listRoleIdsByMenu(menuId);
+        for (Long roleId : current) {
+            if (!target.contains(roleId)) {
+                pageMenuMapper.revokeRole(roleId, menuId);
+            }
+        }
+        for (Long roleId : target) {
             pageMenuMapper.grantRole(roleId, menuId);
+            if (cascadeAncestor) {
+                grantAncestors(tenantId, menuId, roleId);
+            }
+        }
+    }
+
+    /** 向上逐级授权目录（parent_id = 0 为根，跳过），最深 20 层防环。 */
+    private void grantAncestors(Long tenantId, Long menuId, Long roleId) {
+        Long parentId = pageMenuMapper.findParentId(tenantId, menuId);
+        int guard = 0;
+        while (parentId != null && parentId > 0 && guard++ < 20) {
+            pageMenuMapper.grantRole(roleId, parentId);
+            parentId = pageMenuMapper.findParentId(tenantId, parentId);
         }
     }
 
@@ -314,6 +383,33 @@ public class PageService {
         JsonNode icon = menu.get("icon");
         if (icon != null && icon.isTextual() && icon.asText().length() > 64) {
             throw new BizException(ErrorCode.BAD_REQUEST, "菜单图标不能超过 64 个字符");
+        }
+        validateRoleIds(tenantId, menu);
+    }
+
+    /** menu.roleIds：必须是数组、只收正整数、去重后不超过 50 个，且每个角色存在且启用。 */
+    private void validateRoleIds(Long tenantId, JsonNode menu) {
+        JsonNode node = menu.get("roleIds");
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (!node.isArray()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "menu.roleIds 必须是数组");
+        }
+        LinkedHashSet<Long> set = new LinkedHashSet<>();
+        for (JsonNode item : node) {
+            if (!item.isIntegralNumber() || item.asLong() <= 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "menu.roleIds 只能包含正整数角色 id");
+            }
+            set.add(item.asLong());
+        }
+        if (set.size() > MAX_ROLES) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "菜单授权角色不能超过 " + MAX_ROLES + " 个");
+        }
+        for (Long roleId : set) {
+            if (pageMenuMapper.countRole(tenantId, roleId) == 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "角色不存在或已停用：" + roleId);
+            }
         }
     }
 

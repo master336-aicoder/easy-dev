@@ -122,6 +122,13 @@
               <el-form-item label="菜单排序">
                 <el-input-number v-model="menuSort" :min="0" :max="999" :step="10" />
               </el-form-item>
+              <el-form-item label="授权角色">
+                <el-select v-model="menuRoleIds" multiple collapse-tags clearable
+                           placeholder="不选则仅管理员可见" style="width: 320px">
+                  <el-option v-for="r in roleOptions" :key="r.id" :label="`${r.name}（${r.code}）`" :value="r.id" />
+                </el-select>
+                <span class="hint-inline">管理员始终可见；勾选的角色会同步获得上级目录的访问权限</span>
+              </el-form-item>
             </template>
             <template v-if="form.type === 'LIST'">
               <el-form-item label="搜索框">
@@ -201,10 +208,12 @@ import { fetchForms, fetchFormSchema, type FormRow } from '@/api/form'
 import { fetchView, fetchViews, type ViewRow } from '@/api/view'
 import { fetchDataList } from '@/api/runtime'
 import { fetchMenuTree, type MenuNode } from '@/api/menu'
+import { fetchRoleOptions, type RoleOption } from '@/api/role'
 import {
   createPage,
   deletePage,
   fetchDefaultPageConfig,
+  fetchMenuGrant,
   fetchPage,
   fetchPages,
   updatePage,
@@ -262,6 +271,8 @@ const menuEnabled = ref(false)
 const menuParentId = ref<number | null>(null)
 const menuSort = ref(90)
 const menuTree = ref<MenuNode[]>([])
+const menuRoleIds = ref<number[]>([])
+const roleOptions = ref<RoleOption[]>([])
 
 /** 只保留目录节点，页面/按钮不能当父级。 */
 function toDirTree(nodes: MenuNode[]): MenuNode[] {
@@ -342,6 +353,15 @@ async function loadMenuTree() {
   }
 }
 
+async function loadRoles() {
+  if (roleOptions.value.length) return
+  try {
+    roleOptions.value = await fetchRoleOptions()
+  } catch (e) {
+    roleOptions.value = []
+  }
+}
+
 function applyConfig(text: string | null) {
   const base: PageConfig = {
     title: '', showSearch: true, searchPlaceholder: '关键字搜索', showCreate: true,
@@ -360,6 +380,7 @@ function applyConfig(text: string | null) {
   menuEnabled.value = !!menu.enabled
   menuParentId.value = menu.parentId && menu.parentId > 0 ? menu.parentId : null
   menuSort.value = typeof menu.sort === 'number' ? menu.sort : 90
+  menuRoleIds.value = Array.isArray(menu.roleIds) ? menu.roleIds.filter((id: unknown) => typeof id === 'number' && id > 0) : []
 }
 
 function configJson(): string {
@@ -385,7 +406,8 @@ function configJson(): string {
     enabled: !!menuEnabled.value,
     parentId: menuParentId.value || 0,
     sort: menuSort.value ?? 90,
-    icon: 'Menu'
+    icon: 'Menu',
+    roleIds: menuRoleIds.value.slice()
   }
   return JSON.stringify(payload)
 }
@@ -431,6 +453,19 @@ async function openEdit(row: PageRow) {
   previewColumns.value = []
   formSchema.value = null
   drawerVisible.value = true
+  if (menuEnabled.value) {
+    await loadRoles()
+    // 以实际授权为准回显：配置里写的角色可能已在角色管理里被改过；ADMIN 是隐含授权，不进选择框
+    try {
+      const grant = await fetchMenuGrant(row.id)
+      if (grant.menuId) {
+        const adminId = roleOptions.value.find(r => r.code === 'ADMIN')?.id
+        menuRoleIds.value = (grant.roleIds || []).filter(id => id !== adminId)
+      }
+    } catch (e) {
+      /* 回显失败不影响编辑 */
+    }
+  }
 }
 
 async function onTypeChange() {
@@ -548,6 +583,13 @@ async function remove(row: PageRow) {
 }
 
 onMounted(loadApps)
+
+watch(menuEnabled, v => {
+  if (v) {
+    if (!menuTree.value.length) loadMenuTree()
+    loadRoles()
+  }
+})
 </script>
 
 <style scoped>

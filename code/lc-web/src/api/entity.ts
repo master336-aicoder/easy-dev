@@ -85,6 +85,20 @@ export function fetchEntity(id: number): Promise<EntityDetail> {
   return api.get<EntityDetail>(`/model/entity/${id}`)
 }
 
+/** 运行时渲染专用：登录即可读，只返回字段渲染所需信息（设计器接口仍限管理员）。 */
+export interface RuntimeEntity {
+  id: number
+  code: string
+  name: string
+  tableName: string
+  status: number
+  fields: FieldItem[]
+}
+
+export function fetchRuntimeEntity(id: number): Promise<RuntimeEntity> {
+  return api.get<RuntimeEntity>(`/runtime/meta/entity/${id}`)
+}
+
 export function createEntity(payload: EntityPayload): Promise<number> {
   return api.post<number>('/model/entity', payload)
 }
