@@ -35,6 +35,8 @@ public class FormService {
     public static final int MAX_RULES = 30;
     public static final int MAX_WHEN = 5;
     public static final int MAX_SUBTABLE_COLUMNS = 20;
+    /** 子表列可选的控件类型；不填按 input 处理，保持旧配置兼容。 */
+    public static final Set<String> SUBTABLE_CONTROLS = Set.of("input", "textarea", "number", "select", "date", "switch");
 
     private final FormMapper formMapper;
     private final EntityMapper entityMapper;
@@ -385,7 +387,31 @@ public class FormService {
                 errors.add("子表「" + label + "」的列 " + cf + " 不在子实体中");
             } else if (!seen.add(cf)) {
                 errors.add("子表「" + label + "」的列 " + cf + " 重复");
+            } else {
+                validateSubColumnControl(label, cf, col, errors);
             }
+        }
+    }
+
+    /** 列控件的可选校验：control 必须在白名单，select 必须带合法的 dictCode。 */
+    private void validateSubColumnControl(String label, String field, JsonNode col, List<String> errors) {
+        String control = col.path("control").asText("");
+        if (control.isBlank()) {
+            return;
+        }
+        if (!SUBTABLE_CONTROLS.contains(control)) {
+            errors.add("子表「" + label + "」的列 " + field + " 控件 " + control + " 不支持");
+            return;
+        }
+        String dictCode = col.path("dictCode").asText("");
+        if ("select".equals(control)) {
+            if (dictCode.isBlank()) {
+                errors.add("子表「" + label + "」的列 " + field + " 为下拉控件但未指定字典编码");
+            } else if (!CODE_PATTERN.matcher(dictCode).matches()) {
+                errors.add("子表「" + label + "」的列 " + field + " 字典编码 " + dictCode + " 格式不合法");
+            }
+        } else if (!dictCode.isBlank() && !CODE_PATTERN.matcher(dictCode).matches()) {
+            errors.add("子表「" + label + "」的列 " + field + " 字典编码 " + dictCode + " 格式不合法");
         }
     }
 

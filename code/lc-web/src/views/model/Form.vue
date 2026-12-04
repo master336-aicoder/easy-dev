@@ -149,7 +149,7 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="subVisible" title="插入子表" width="520px">
+    <el-dialog v-model="subVisible" title="插入子表" width="760px">
       <el-form :model="subForm" label-width="90px">
         <el-form-item label="标题">
           <el-input v-model="subForm.label" placeholder="如 联系人明细" />
@@ -169,10 +169,26 @@
             <el-option v-for="f in subFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="展示列" required>
-          <el-select v-model="subForm.columns" multiple style="width: 100%" placeholder="选择明细列">
-            <el-option v-for="f in subFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
-          </el-select>
+        <el-form-item label="明细列" required>
+          <div class="sub-col-table">
+            <div v-for="(c, i) in subForm.columns" :key="i" class="sub-col-row">
+              <el-select v-model="c.field" placeholder="字段" style="width: 180px" @change="onSubColFieldChange(c)">
+                <el-option v-for="f in subFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+              </el-select>
+              <el-select v-model="c.control" style="width: 120px">
+                <el-option v-for="o in SUB_CONTROLS" :key="o.value" :label="o.label" :value="o.value" />
+              </el-select>
+              <el-input
+                v-if="c.control === 'select'"
+                v-model="c.dictCode"
+                placeholder="字典编码"
+                style="width: 150px"
+              />
+              <el-button link type="danger" @click="removeSubCol(i)">删除</el-button>
+            </div>
+            <el-button link type="primary" @click="addSubCol">+ 添加列</el-button>
+            <div class="sub-tip">下拉控件必须填字典编码，其余控件可留空；不填控件按单行文本处理</div>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -262,12 +278,25 @@ const rulesDraft = ref<RuleDraft[]>([])
 // 插入子表对话框
 const subVisible = ref(false)
 const subEntities = ref<EntityRow[]>([])
-const subFields = ref<{ code: string; name: string }[]>([])
+const subFields = ref<{ code: string; name: string; dataType?: string; dictCode?: string | null }[]>([])
+const SUB_CONTROLS = [
+  { value: 'input', label: '单行文本' },
+  { value: 'textarea', label: '多行文本' },
+  { value: 'number', label: '数字' },
+  { value: 'select', label: '下拉' },
+  { value: 'date', label: '日期' },
+  { value: 'switch', label: '开关' }
+]
+interface SubCol {
+  field: string
+  control: string
+  dictCode: string
+}
 const subForm = reactive({
   label: '明细',
   entityId: 0,
   foreignKey: '',
-  columns: [] as string[]
+  columns: [] as SubCol[]
 })
 
 const form = reactive({
@@ -531,15 +560,70 @@ async function onSubEntityChange() {
   subFields.value = []
   if (!subForm.entityId) return
   const detail = await fetchEntity(subForm.entityId)
-  subFields.value = (detail.fields || []).map(f => ({ code: f.code, name: f.name }))
+  subFields.value = (detail.fields || []).map(f => ({
+    code: f.code,
+    name: f.name,
+    dataType: f.dataType,
+    dictCode: f.dictCode
+  }))
+}
+
+/** 按字段类型给列控件的默认值：字典字段优先下拉，数字/日期/长文本自动对应。 */
+function guessControl(f: { dataType?: string; dictCode?: string | null } | undefined) {
+  if (!f) return 'input'
+  if (f.dictCode) return 'select'
+  const t = (f.dataType || '').toUpperCase()
+  if (t === 'INT' || t === 'BIGINT' || t === 'DECIMAL') return 'number'
+  if (t === 'DATE' || t === 'DATETIME') return 'date'
+  if (t === 'TEXT' || t === 'LONGTEXT') return 'textarea'
+  return 'input'
+}
+
+function addSubCol() {
+  if (subForm.columns.length >= 20) {
+    ElMessage.warning('明细列最多 20 列')
+    return
+  }
+  const used = new Set(subForm.columns.map(c => c.field))
+  const next = subFields.value.find(f => !used.has(f.code))
+  subForm.columns.push({
+    field: next?.code || '',
+    control: guessControl(next),
+    dictCode: (next?.dictCode as string) || ''
+  })
+}
+
+function removeSubCol(index: number) {
+  subForm.columns.splice(index, 1)
+}
+
+function onSubColFieldChange(col: SubCol) {
+  const f = subFields.value.find(x => x.code === col.field)
+  col.control = guessControl(f)
+  col.dictCode = (f?.dictCode as string) || ''
 }
 
 function insertSubtable() {
   const base = parsedSchema.value
   if (!base) return
   if (!subForm.entityId || !subForm.foreignKey || !subForm.columns.length) {
-    ElMessage.error('请选择子实体、外键字段与展示列')
+    ElMessage.error('请选择子实体、外键字段与明细列')
     return
+  }
+  const picked = subForm.columns.map(c => c.field).filter(Boolean)
+  if (picked.length !== subForm.columns.length) {
+    ElMessage.error('存在未选择字段的明细列')
+    return
+  }
+  if (new Set(picked).size !== picked.length) {
+    ElMessage.error('明细列字段不能重复')
+    return
+  }
+  for (const c of subForm.columns) {
+    if (c.control === 'select' && !c.dictCode.trim()) {
+      ElMessage.error('下拉列 ' + c.field + ' 必须填写字典编码')
+      return
+    }
   }
   const next = { ...base } as Record<string, unknown>
   const children = Array.isArray(next.children) ? [...(next.children as unknown[])] : []
@@ -550,10 +634,16 @@ function insertSubtable() {
     props: {
       entityId: subForm.entityId,
       foreignKey: subForm.foreignKey,
-      columns: subForm.columns.map(code => ({
-        field: code,
-        label: subFields.value.find(f => f.code === code)?.name || code
-      }))
+      columns: subForm.columns.map(c => {
+        const f = subFields.value.find(x => x.code === c.field)
+        const item: Record<string, unknown> = {
+          field: c.field,
+          label: f?.name || c.field,
+          control: c.control
+        }
+        if (c.control === 'select') item.dictCode = c.dictCode.trim()
+        return item
+      })
     }
   })
   next.children = children
@@ -649,6 +739,23 @@ onMounted(loadApps)
 
 .filter-card :deep(.el-card__body) {
   padding: 14px 16px;
+}
+
+.sub-col-table {
+  width: 100%;
+}
+
+.sub-col-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.sub-tip {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
 }
 
 .toolbar {

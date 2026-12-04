@@ -7,6 +7,7 @@ import com.lc.common.exception.BizException;
 import com.lc.runtime.dataperm.PermService;
 import com.lc.runtime.meta.EntityMeta;
 import com.lc.runtime.meta.FieldMeta;
+import com.lc.runtime.meta.FormMeta;
 import com.lc.runtime.meta.MetaMapper;
 import com.lc.runtime.meta.ViewMeta;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -461,6 +463,84 @@ public class DataService {
         detail(entityId, id);
         jdbcTemplate.update("UPDATE " + ctx.table() + " SET deleted = 1, updated_by = ?, updated_at = NOW()"
                 + " WHERE id = ? AND tenant_id = ?", userId, id, tenantId);
+        cascadeDeleteChildren(ctx, id);
+    }
+
+    /**
+     * 删除主表行时，按该实体表单里的 subtable 配置逻辑删除明细行。
+     * 只做一层（主 → 子）；子表若自身还挂孙表，需单独处理。
+     */
+    private void cascadeDeleteChildren(Ctx parent, Long parentId) {
+        Long tenantId = UserContext.tenantId();
+        Long userId = UserContext.require().userId();
+        List<FormMeta> forms = metaMapper.listFormsByEntity(tenantId, parent.entity().id());
+        Set<String> handled = new HashSet<>();
+        for (FormMeta form : forms) {
+            if (form.schemaJson() == null || form.schemaJson().isBlank()) {
+                continue;
+            }
+            JsonNode schema;
+            try {
+                schema = objectMapper.readTree(form.schemaJson());
+            } catch (Exception e) {
+                continue;
+            }
+            List<JsonNode> subs = new ArrayList<>();
+            collectSubtables(schema, subs);
+            for (JsonNode node : subs) {
+                JsonNode props = node.get("props");
+                if (props == null || !props.isObject()) {
+                    continue;
+                }
+                long childEntityId = props.path("entityId").asLong(0);
+                String foreignKey = props.path("foreignKey").asText("");
+                if (childEntityId <= 0 || foreignKey.isBlank()) {
+                    continue;
+                }
+                if (!handled.add(childEntityId + ":" + foreignKey)) {
+                    continue;
+                }
+                EntityMeta child = metaMapper.findEntityById(tenantId, childEntityId);
+                if (child == null || child.tableName() == null || child.tableName().isBlank()) {
+                    continue;
+                }
+                String column = null;
+                for (FieldMeta f : metaMapper.listFields(tenantId, childEntityId)) {
+                    if (f.code().equals(foreignKey)) {
+                        column = f.columnName();
+                        break;
+                    }
+                }
+                if (column == null || !COLUMN_PATTERN.matcher(column).matches()) {
+                    continue;
+                }
+                if (!tableExists(child.tableName())) {
+                    continue;
+                }
+                jdbcTemplate.update("UPDATE " + child.tableName() + " SET deleted = 1, updated_by = ?, updated_at = NOW()"
+                        + " WHERE " + column + " = ? AND tenant_id = ? AND deleted = 0", userId, parentId, tenantId);
+            }
+        }
+    }
+
+    /** 递归收集表单结构里的 subtable 节点（顶层 children 与分组嵌套都覆盖）。 */
+    private void collectSubtables(JsonNode node, List<JsonNode> out) {
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                collectSubtables(item, out);
+            }
+            return;
+        }
+        if (!node.isObject()) {
+            return;
+        }
+        if ("subtable".equals(node.path("type").asText(""))) {
+            out.add(node);
+        }
+        collectSubtables(node.get("children"), out);
     }
 
     /** 校验：必填、字典取值、唯一。full=false 表示部分更新，未提交的字段不要求必填。 */

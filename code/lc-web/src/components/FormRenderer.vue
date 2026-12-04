@@ -19,7 +19,49 @@
               :min-width="col.width || 140"
             >
               <template #default="{ row }">
+                <el-select
+                  v-if="subControl(col) === 'select'"
+                  :model-value="row[col.field]"
+                  size="small"
+                  clearable
+                  @update:model-value="v => onSubCellInput(node, row, col.field, v)"
+                >
+                  <el-option v-for="o in subDictOptions(col)" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
+                <el-input-number
+                  v-else-if="subControl(col) === 'number'"
+                  :model-value="row[col.field] === '' || row[col.field] == null ? undefined : Number(row[col.field])"
+                  :controls="false"
+                  size="small"
+                  style="width: 100%"
+                  @update:model-value="v => onSubCellInput(node, row, col.field, v)"
+                />
+                <el-date-picker
+                  v-else-if="subControl(col) === 'date'"
+                  :model-value="row[col.field]"
+                  type="date"
+                  value-format="YYYY-MM-DD"
+                  size="small"
+                  style="width: 100%"
+                  @update:model-value="v => onSubCellInput(node, row, col.field, v)"
+                />
+                <el-switch
+                  v-else-if="subControl(col) === 'switch'"
+                  :model-value="row[col.field]"
+                  :active-value="1"
+                  :inactive-value="0"
+                  @update:model-value="v => onSubCellInput(node, row, col.field, v)"
+                />
                 <el-input
+                  v-else-if="subControl(col) === 'textarea'"
+                  :model-value="row[col.field]"
+                  type="textarea"
+                  :autosize="{ minRows: 1, maxRows: 3 }"
+                  size="small"
+                  @update:model-value="v => onSubCellInput(node, row, col.field, v)"
+                />
+                <el-input
+                  v-else
                   v-model="row[col.field]"
                   size="small"
                   @change="onSubEdit(node, row, col.field)"
@@ -143,6 +185,11 @@ function collectDictCodes(nodes: SchemaNode[] | undefined, out: Set<string>) {
   for (const n of nodes || []) {
     const code = n.props?.dictCode
     if (n.type === 'select' && code) out.add(String(code))
+    if (n.type === 'subtable') {
+      for (const col of subColumns(n)) {
+        if (col.control === 'select' && col.dictCode) out.add(col.dictCode)
+      }
+    }
     collectDictCodes(n.children, out)
   }
 }
@@ -169,9 +216,30 @@ watch(() => props.schema, loadDicts)
 
 const subRows = ref<Record<string, Record<string, unknown>[]>>({})
 
-function subColumns(node: SchemaNode): { field: string; label?: string; width?: number }[] {
+interface SubColumn {
+  field: string
+  label?: string
+  width?: number
+  control?: string
+  dictCode?: string
+}
+
+function subColumns(node: SchemaNode): SubColumn[] {
   const cols = node.props?.columns
-  return Array.isArray(cols) ? (cols as { field: string; label?: string; width?: number }[]) : []
+  return Array.isArray(cols) ? (cols as SubColumn[]) : []
+}
+
+function subControl(col: SubColumn) {
+  return col.control || 'input'
+}
+
+function subDictOptions(col: SubColumn) {
+  return (col.dictCode && dicts.value[col.dictCode]) || []
+}
+
+function onSubCellInput(node: SchemaNode, row: Record<string, unknown>, field: string, value: unknown) {
+  row[field] = value
+  onSubEdit(node, row, field)
 }
 
 function keyOf(node: SchemaNode) {

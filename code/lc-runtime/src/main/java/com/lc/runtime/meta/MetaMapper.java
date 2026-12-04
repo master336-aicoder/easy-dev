@@ -27,4 +27,9 @@ public interface MetaMapper {
     @Select("SELECT entity_id, config_json FROM lc_view"
             + " WHERE tenant_id = #{tenantId} AND id = #{id} AND status = 1 AND deleted = 0")
     ViewMeta findViewById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
+    /** 某实体的全部启用表单，用于解析子表节点与级联删除明细。 */
+    @Select("SELECT id, entity_id, schema_json FROM lc_form"
+            + " WHERE tenant_id = #{tenantId} AND entity_id = #{entityId} AND deleted = 0 AND status = 1")
+    List<FormMeta> listFormsByEntity(@Param("tenantId") Long tenantId, @Param("entityId") Long entityId);
 }
