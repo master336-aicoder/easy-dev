@@ -47,10 +47,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="remark" label="说明" min-width="150" show-overflow-tooltip />
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column label="操作" width="390" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">字段设计</el-button>
           <el-button link type="success" @click="openPublish(row)">发布</el-button>
+          <el-button link type="warning" @click="openPerm(row)">数据权限</el-button>
           <el-button link type="info" @click="openHistory(row)">历史</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
         </template>
@@ -314,6 +315,111 @@
         <el-button @click="reviewVisible = false">关闭</el-button>
       </template>
     </el-drawer>
+
+    <el-drawer v-model="permVisible" :title="`数据权限 · ${permEntityName}`" size="920px">
+      <el-alert type="info" :closable="false" show-icon class="lock-tip"
+                title="按角色控制运行时能读哪些字段、能写哪些字段、能看哪些行；同一角色多条规则取并集（行范围取最宽）。未配置任何规则时不受限制" />
+
+      <div class="perm-head">
+        <span class="field-title">权限规则（{{ perms.length }}）</span>
+        <div>
+          <el-button size="small" type="primary" @click="openPermForm()">
+            <el-icon><Plus /></el-icon> 新增规则
+          </el-button>
+          <el-button size="small" @click="loadPerms">刷新</el-button>
+        </div>
+      </div>
+
+      <el-table :data="perms" border size="small" v-loading="permLoading">
+        <el-table-column label="角色" width="160">
+          <template #default="{ row }">
+            <span>{{ row.roleName || row.roleCode }}</span>
+            <el-tag size="small" effect="plain">{{ row.roleCode }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="可读字段" min-width="180">
+          <template #default="{ row }">
+            <span v-if="!row.readFields" class="perm-all">全部字段</span>
+            <template v-else>
+              <el-tag v-for="code in splitFields(row.readFields)" :key="code" size="small" class="perm-tag">
+                {{ code }}
+              </el-tag>
+            </template>
+          </template>
+        </el-table-column>
+        <el-table-column label="可写字段" min-width="180">
+          <template #default="{ row }">
+            <span v-if="!row.writeFields" class="perm-all">全部字段</span>
+            <template v-else>
+              <el-tag v-for="code in splitFields(row.writeFields)" :key="code" size="small" type="success" class="perm-tag">
+                {{ code }}
+              </el-tag>
+            </template>
+          </template>
+        </el-table-column>
+        <el-table-column label="行范围" width="130">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.rowScope === 'SELF' ? 'warning' : 'success'" effect="plain">
+              {{ row.rowScope === 'SELF' ? '仅本人创建' : '全部数据' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 1 ? 'success' : 'info'" effect="plain">
+              {{ row.status === 1 ? '启用' : '停用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openPermForm(row)">编辑</el-button>
+            <el-button link type="danger" @click="removePerm(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <div class="field-empty">还没有权限规则，未配置时该实体对所有角色都不受限</div>
+        </template>
+      </el-table>
+
+      <template #footer>
+        <el-button @click="permVisible = false">关闭</el-button>
+      </template>
+    </el-drawer>
+
+    <el-dialog v-model="permFormVisible" :title="permForm.id ? '编辑权限规则' : '新增权限规则'" width="600px">
+      <el-form label-width="92px" size="small">
+        <el-form-item label="角色">
+          <el-select v-model="permForm.roleId" placeholder="选择角色" style="width: 100%">
+            <el-option v-for="r in roleOptions" :key="r.id" :label="r.name + '（' + r.code + '）'" :value="r.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="可读字段">
+          <el-select v-model="permForm.readFields" multiple collapse-tags placeholder="不选 = 全部字段" style="width: 100%">
+            <el-option v-for="f in permFields" :key="f.code" :label="f.name + '（' + f.code + '）'" :value="f.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="可写字段">
+          <el-select v-model="permForm.writeFields" multiple collapse-tags placeholder="不选 = 全部字段" style="width: 100%">
+            <el-option v-for="f in permFields" :key="f.code" :label="f.name + '（' + f.code + '）'" :value="f.code"
+                       :disabled="permForm.readFields.length > 0 && !permForm.readFields.includes(f.code)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="行级范围">
+          <el-radio-group v-model="permForm.rowScope">
+            <el-radio-button v-for="s in ROW_SCOPES" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-switch v-model="permForm.status" :active-value="1" :inactive-value="0"
+                     active-text="启用" inactive-text="停用" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="permFormVisible = false">取消</el-button>
+        <el-button type="primary" :loading="permSaving" @click="savePerm">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -323,6 +429,16 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
 import { Plus, DocumentChecked } from '@element-plus/icons-vue'
 import { fetchApps, type AppRow } from '@/api/app'
+import { fetchRoleOptions, type RoleOption } from '@/api/role'
+import {
+  ROW_SCOPES,
+  createDataPerm,
+  deleteDataPerm,
+  fetchDataPerms,
+  splitFields,
+  updateDataPerm,
+  type DataPermRow
+} from '@/api/dataPerm'
 import { fetchModuleTree, type ModuleNode } from '@/api/module'
 import {
   REVIEW_STATUS_TEXT as STATUS_TEXT,
@@ -394,6 +510,25 @@ const historyDdl = ref('')
 const historyDdlTitle = ref('')
 
 const lockedFields = ref<string[]>([])
+
+// ---- 数据权限 ----
+const permVisible = ref(false)
+const permLoading = ref(false)
+const perms = ref<DataPermRow[]>([])
+const permEntityId = ref(0)
+const permEntityName = ref('')
+const permFields = ref<FieldItem[]>([])
+const permFormVisible = ref(false)
+const permSaving = ref(false)
+const roleOptions = ref<RoleOption[]>([])
+const permForm = reactive({
+  id: 0,
+  roleId: undefined as number | undefined,
+  readFields: [] as string[],
+  writeFields: [] as string[],
+  rowScope: 'ALL' as 'ALL' | 'SELF',
+  status: 1
+})
 const reviewVisible = ref(false)
 const reviews = ref<FieldReviewRow[]>([])
 const reviewSubmitting = ref(false)
@@ -742,6 +877,89 @@ function viewDdl(row: ReleaseRow) {
   historyDdlVisible.value = true
 }
 
+// ---- 数据权限 ----
+async function openPerm(row: EntityRow) {
+  permEntityId.value = row.id
+  permEntityName.value = row.name
+  permVisible.value = true
+  perms.value = []
+  permFormVisible.value = false
+  if (!roleOptions.value.length) {
+    roleOptions.value = await fetchRoleOptions()
+  }
+  const detail = await fetchEntity(row.id)
+  permFields.value = (detail.fields || []).filter(f => f.code !== 'id')
+  await loadPerms()
+}
+
+async function loadPerms() {
+  if (!permEntityId.value) return
+  permLoading.value = true
+  try {
+    perms.value = await fetchDataPerms(permEntityId.value)
+  } finally {
+    permLoading.value = false
+  }
+}
+
+function openPermForm(row?: DataPermRow) {
+  if (row) {
+    permForm.id = row.id
+    permForm.roleId = row.roleId
+    permForm.readFields = splitFields(row.readFields)
+    permForm.writeFields = splitFields(row.writeFields)
+    permForm.rowScope = row.rowScope === 'SELF' ? 'SELF' : 'ALL'
+    permForm.status = row.status
+  } else {
+    permForm.id = 0
+    permForm.roleId = undefined
+    permForm.readFields = []
+    permForm.writeFields = []
+    permForm.rowScope = 'ALL'
+    permForm.status = 1
+  }
+  permFormVisible.value = true
+}
+
+async function savePerm() {
+  if (!permForm.roleId) {
+    ElMessage.warning('请选择角色')
+    return
+  }
+  permSaving.value = true
+  try {
+    const payload = {
+      entityId: permEntityId.value,
+      roleId: permForm.roleId,
+      readFields: permForm.readFields,
+      writeFields: permForm.writeFields,
+      rowScope: permForm.rowScope,
+      status: permForm.status
+    }
+    if (permForm.id) {
+      await updateDataPerm(permForm.id, payload)
+    } else {
+      await createDataPerm(payload)
+    }
+    ElMessage.success('保存成功')
+    permFormVisible.value = false
+    await loadPerms()
+  } finally {
+    permSaving.value = false
+  }
+}
+
+async function removePerm(row: DataPermRow) {
+  await ElMessageBox.confirm(
+    `确定删除「${row.roleName || row.roleCode}」在该实体上的权限规则？删除后该角色将不受字段与行范围限制`,
+    '删除权限规则',
+    { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+  )
+  await deleteDataPerm(row.id)
+  ElMessage.success('已删除')
+  await loadPerms()
+}
+
 onMounted(async () => {
   await loadApps()
   await loadModules()
@@ -828,6 +1046,22 @@ onMounted(async () => {
   padding: 18px 0;
   color: #b1b3b8;
   font-size: 13px;
+}
+
+.perm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 10px;
+}
+
+.perm-all {
+  color: #909399;
+  font-size: 12px;
+}
+
+.perm-tag {
+  margin: 2px 4px 2px 0;
 }
 
 .publish-head {

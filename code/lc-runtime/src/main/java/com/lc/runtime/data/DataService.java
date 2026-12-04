@@ -4,6 +4,7 @@ import com.lc.common.api.ErrorCode;
 import com.lc.common.api.PageResult;
 import com.lc.common.context.UserContext;
 import com.lc.common.exception.BizException;
+import com.lc.runtime.dataperm.PermService;
 import com.lc.runtime.meta.EntityMeta;
 import com.lc.runtime.meta.FieldMeta;
 import com.lc.runtime.meta.MetaMapper;
@@ -38,16 +39,18 @@ public class DataService {
 
     private final MetaMapper metaMapper;
     private final JdbcTemplate jdbcTemplate;
+    private final PermService permService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public DataService(MetaMapper metaMapper, JdbcTemplate jdbcTemplate) {
+    public DataService(MetaMapper metaMapper, JdbcTemplate jdbcTemplate, PermService permService) {
         this.metaMapper = metaMapper;
         this.jdbcTemplate = jdbcTemplate;
+        this.permService = permService;
     }
 
-    /** 运行时上下文：实体 + 字段白名单 + 表名。 */
+    /** 运行时上下文：实体 + 字段白名单 + 表名 + 当前用户对该实体的数据权限。 */
     public record Ctx(EntityMeta entity, String table, List<FieldMeta> fields,
-                      Map<String, FieldMeta> byCode) {
+                      Map<String, FieldMeta> byCode, PermService.Perm perm) {
     }
 
     public Ctx context(Long entityId) {
@@ -72,7 +75,7 @@ public class DataService {
             String col = columnOf(f);
             byCode.put(f.code(), f);
         }
-        return new Ctx(entity, table, fields, byCode);
+        return new Ctx(entity, table, fields, byCode, permService.resolve(entity.id()));
     }
 
     public PageResult<Map<String, Object>> page(Long entityId, int page, int size, String keyword,
@@ -86,6 +89,7 @@ public class DataService {
         StringBuilder where = new StringBuilder(" WHERE tenant_id = ? AND deleted = 0");
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
+        appendRowScope(ctx, where, args);
         if (keyword != null && !keyword.isBlank()) {
             String kw = "%" + keyword.trim() + "%";
             List<String> conds = new ArrayList<>();
@@ -262,13 +266,28 @@ public class DataService {
     public Map<String, Object> detail(Long entityId, Long id) {
         Ctx ctx = context(entityId);
         Long tenantId = UserContext.tenantId();
+        StringBuilder where = new StringBuilder(" WHERE id = ? AND tenant_id = ? AND deleted = 0");
+        List<Object> args = new ArrayList<>();
+        args.add(id);
+        args.add(tenantId);
+        appendRowScope(ctx, where, args);
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT " + selectColumns(ctx) + " FROM " + ctx.table()
-                        + " WHERE id = ? AND tenant_id = ? AND deleted = 0", id, tenantId);
+                "SELECT " + selectColumns(ctx) + " FROM " + ctx.table() + where, args.toArray());
         if (rows.isEmpty()) {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "数据不存在");
         }
         return rows.get(0);
+    }
+
+    /**
+     * 行级数据范围：SELF 时只能看/改自己的数据（created_by = 当前用户）。
+     * 条件拼在 tenant_id 之后，参数继续追加到同一个 args 列表。
+     */
+    private void appendRowScope(Ctx ctx, StringBuilder where, List<Object> args) {
+        if (ctx.perm() != null && ctx.perm().selfOnly()) {
+            where.append(" AND created_by = ?");
+            args.add(UserContext.userId());
+        }
     }
 
     @Transactional
@@ -277,6 +296,7 @@ public class DataService {
         Long tenantId = UserContext.tenantId();
         Long userId = UserContext.require().userId();
         validate(ctx, body, null, true);
+        requireWritableRequired(ctx);
 
         List<String> cols = new ArrayList<>();
         List<Object> args = new ArrayList<>();
@@ -286,6 +306,9 @@ public class DataService {
             args.add(generatedId);
         }
         for (FieldMeta f : ctx.fields()) {
+            if (!ctx.perm().canWrite(f.code())) {
+                continue;
+            }
             Object value = coerce(f, body.get(f.code()));
             if (value == null && f.defaultValue() != null && !f.defaultValue().isBlank()) {
                 value = coerce(f, f.defaultValue());
@@ -323,6 +346,9 @@ public class DataService {
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();
         for (FieldMeta f : ctx.fields()) {
+            if (!ctx.perm().canWrite(f.code())) {
+                continue;
+            }
             if (!body.containsKey(f.code())) {
                 continue;
             }
@@ -356,6 +382,9 @@ public class DataService {
         Long tenantId = UserContext.tenantId();
         List<String> errors = new ArrayList<>();
         for (FieldMeta f : ctx.fields()) {
+            if (!ctx.perm().canWrite(f.code())) {
+                continue;
+            }
             Object raw = body.get(f.code());
             if (!full && !body.containsKey(f.code())) {
                 continue;
@@ -462,11 +491,14 @@ public class DataService {
         detail(parentEntityId, parentId);
         Ctx child = context(childEntityId);
         FieldMeta fk = requireForeign(child, foreignKey);
+        StringBuilder where = new StringBuilder(" WHERE tenant_id = ? AND deleted = 0 AND " + columnOf(fk) + " = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(UserContext.tenantId());
+        args.add(parentId);
+        appendRowScope(child, where, args);
         return jdbcTemplate.queryForList(
-                "SELECT " + selectColumns(child) + " FROM " + child.table()
-                        + " WHERE tenant_id = ? AND deleted = 0 AND " + columnOf(fk) + " = ?"
-                        + " ORDER BY id ASC LIMIT 200",
-                UserContext.tenantId(), parentId);
+                "SELECT " + selectColumns(child) + " FROM " + child.table() + where
+                        + " ORDER BY id ASC LIMIT 200", args.toArray());
     }
 
     /** 新增子表行：外键一律用路径里的父行 id 覆盖，前端传的会被丢弃。 */
@@ -542,9 +574,25 @@ public class DataService {
         }
     }
 
+    /** 必填字段不可写时新增必然失败（物理列是 NOT NULL），提前给出可读的错误。 */
+    private void requireWritableRequired(Ctx ctx) {
+        List<String> bad = new ArrayList<>();
+        for (FieldMeta f : ctx.fields()) {
+            if (!ctx.perm().canWrite(f.code()) && f.required() != null && f.required() == 1) {
+                bad.add(f.code());
+            }
+        }
+        if (!bad.isEmpty()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "必填字段不可写，无法新增数据：" + String.join(",", bad));
+        }
+    }
+
     private String selectColumns(Ctx ctx) {
         StringBuilder sb = new StringBuilder("id");
         for (FieldMeta f : ctx.fields()) {
+            if (!ctx.perm().canRead(f.code())) {
+                continue;
+            }
             sb.append(", ").append(columnOf(f)).append(" AS ").append(f.code().toLowerCase());
         }
         return sb.toString();

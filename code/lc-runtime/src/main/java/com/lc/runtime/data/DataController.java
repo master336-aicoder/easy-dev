@@ -2,6 +2,7 @@ package com.lc.runtime.data;
 
 import com.lc.common.api.PageResult;
 import com.lc.common.api.R;
+import com.lc.runtime.dataperm.PermService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,9 +22,17 @@ import java.util.Map;
 public class DataController {
 
     private final DataService dataService;
+    private final PermService permService;
 
-    public DataController(DataService dataService) {
+    public DataController(DataService dataService, PermService permService) {
         this.dataService = dataService;
+        this.permService = permService;
+    }
+
+    /** 当前用户对该实体的有效数据权限（前端据此隐藏不可读列、禁用不可写字段）。 */
+    @GetMapping("/{entityId}/perm")
+    public R<PermService.PermView> perm(@PathVariable("entityId") Long entityId) {
+        return R.ok(permService.describe(entityId));
     }
 
     @GetMapping("/{entityId}")
