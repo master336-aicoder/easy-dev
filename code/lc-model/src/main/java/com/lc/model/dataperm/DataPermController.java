@@ -29,6 +29,12 @@ public class DataPermController {
         return R.ok(dataPermService.list(entityId));
     }
 
+    /** 权限变更审计（最近 100 条）。 */
+    @GetMapping("/logs")
+    public R<List<DataPermLogRow>> logs(@RequestParam("entityId") Long entityId) {
+        return R.ok(dataPermService.listLogs(entityId));
+    }
+
     @PostMapping
     public R<Long> create(@RequestBody DataPermService.SaveForm form) {
         return R.ok(dataPermService.create(form));

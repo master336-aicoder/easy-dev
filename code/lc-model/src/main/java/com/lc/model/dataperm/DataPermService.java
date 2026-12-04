@@ -18,15 +18,28 @@ import java.util.Set;
 @Service
 public class DataPermService {
 
-    public static final Set<String> ROW_SCOPES = Set.of("ALL", "SELF");
+    /** 行级范围：ALL 全部；SELF 仅本人；DEPT 本部门；DEPT_SUB 本部门及下级部门。 */
+    public static final Set<String> ROW_SCOPES = Set.of("ALL", "SELF", "DEPT", "DEPT_SUB");
     public static final int MAX_FIELDS = 200;
 
     private final DataPermMapper dataPermMapper;
+    private final DataPermLogMapper dataPermLogMapper;
     private final AdminGuard adminGuard;
 
-    public DataPermService(DataPermMapper dataPermMapper, AdminGuard adminGuard) {
+    public DataPermService(DataPermMapper dataPermMapper, DataPermLogMapper dataPermLogMapper,
+                           AdminGuard adminGuard) {
         this.dataPermMapper = dataPermMapper;
+        this.dataPermLogMapper = dataPermLogMapper;
         this.adminGuard = adminGuard;
+    }
+
+    /** 某个实体的权限变更审计（最近 100 条）。 */
+    public List<DataPermLogRow> listLogs(Long entityId) {
+        adminGuard.requireAdmin();
+        if (entityId == null || entityId <= 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "实体不能为空");
+        }
+        return dataPermLogMapper.listByEntity(UserContext.tenantId(), entityId);
     }
 
     public List<DataPermRow> list(Long entityId) {
@@ -49,6 +62,7 @@ public class DataPermService {
         DataPermCommand cmd = toCommand(form, tenantId, entityId, roleId);
         cmd.setId(dataPermMapper.nextId());
         dataPermMapper.insert(cmd);
+        audit("CREATE", cmd);
         return cmd.getId();
     }
 
@@ -70,16 +84,33 @@ public class DataPermService {
         DataPermCommand cmd = toCommand(merged, tenantId, entityId, roleId);
         cmd.setId(id);
         dataPermMapper.update(cmd);
+        audit("UPDATE", cmd);
     }
 
     @Transactional
     public void delete(Long id) {
         adminGuard.requireAdmin();
         Long tenantId = UserContext.tenantId();
-        if (dataPermMapper.findById(tenantId, id) == null) {
+        DataPermRow exist = dataPermMapper.findById(tenantId, id);
+        if (exist == null) {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "权限配置不存在");
         }
         dataPermMapper.delete(tenantId, id);
+        audit("DELETE", exist.id(), exist.entityId(), exist.roleId(), exist.rowScope(),
+                exist.readFields(), exist.writeFields(), exist.status());
+    }
+
+    /** 写一条权限变更审计，失败不影响主流程（审计是辅助能力）。 */
+    private void audit(String action, DataPermCommand cmd) {
+        audit(action, cmd.getId(), cmd.getEntityId(), cmd.getRoleId(), cmd.getRowScope(),
+                cmd.getReadFields(), cmd.getWriteFields(), cmd.getStatus());
+    }
+
+    private void audit(String action, Long permId, Long entityId, Long roleId, String rowScope,
+                       String readFields, String writeFields, Integer status) {
+        UserContext.LoginUser user = UserContext.require();
+        dataPermLogMapper.insert(dataPermLogMapper.nextId(), user.tenantId(), permId, entityId, roleId,
+                action, rowScope, readFields, writeFields, status, user.userId(), user.username());
     }
 
     private Long requireEntity(SaveForm form) {
@@ -105,11 +136,16 @@ public class DataPermService {
     private DataPermCommand toCommand(SaveForm form, Long tenantId, Long entityId, Long roleId) {
         String scope = form.rowScope() == null || form.rowScope().isBlank() ? "ALL" : form.rowScope().trim().toUpperCase();
         if (!ROW_SCOPES.contains(scope)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "行级范围只能是 ALL 或 SELF");
+            throw new BizException(ErrorCode.BAD_REQUEST, "行级范围只能是 ALL / SELF / DEPT / DEPT_SUB");
         }
         List<String> read = normalizeFields(form.readFields(), "可读字段");
         List<String> write = normalizeFields(form.writeFields(), "可写字段");
         List<String> entityFields = dataPermMapper.listFieldCodes(tenantId, entityId);
+        if (("DEPT".equals(scope) || "DEPT_SUB".equals(scope))
+                && entityFields.stream().noneMatch("dept_id"::equalsIgnoreCase)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "行级范围选了部门，但实体没有 dept_id 字段；请先在字段设计里新增 dept_id（BIGINT）并应用结构变更");
+        }
         requireKnownFields(read, entityFields, "可读字段");
         requireKnownFields(write, entityFields, "可写字段");
         if (read != null && write != null) {

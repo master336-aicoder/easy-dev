@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -368,14 +369,34 @@ public class DataService {
     }
 
     /**
-     * 行级数据范围：SELF 时只能看/改自己的数据（created_by = 当前用户）。
+     * 行级数据范围：SELF 只能看/改本人创建的数据；DEPT / DEPT_SUB 按 dept_id 限本部门（及下级）。
      * 条件拼在 tenant_id 之后，参数继续追加到同一个 args 列表。
      */
     private void appendRowScope(Ctx ctx, StringBuilder where, List<Object> args) {
-        if (ctx.perm() != null && ctx.perm().selfOnly()) {
+        appendRowScope(ctx, ctx.perm(), where, args);
+    }
+
+    private void appendRowScope(Ctx ctx, PermService.Perm perm, StringBuilder where, List<Object> args) {
+        if (perm == null || "ALL".equals(perm.rowScope())) {
+            return;
+        }
+        if (perm.selfOnly()) {
             where.append(" AND created_by = ?");
             args.add(UserContext.userId());
+            return;
         }
+        if (!ctx.byCode().containsKey("dept_id")) {
+            // 配了部门范围但业务表没有 dept_id 列：宁可不让看，也不能越权全放
+            where.append(" AND 1 = 0");
+            return;
+        }
+        List<Long> deptIds = perm.deptIds();
+        if (deptIds == null || deptIds.isEmpty()) {
+            where.append(" AND 1 = 0");
+            return;
+        }
+        where.append(" AND dept_id IN (").append(String.join(",", Collections.nCopies(deptIds.size(), "?"))).append(")");
+        args.addAll(deptIds);
     }
 
     @Transactional
@@ -412,6 +433,14 @@ public class DataService {
         args.add(userId);
         cols.add("updated_by");
         args.add(userId);
+        // 有 dept_id 列时自动归属到当前用户部门，作为 DEPT / DEPT_SUB 行范围的依据
+        if (ctx.byCode().containsKey("dept_id") && !cols.contains("dept_id")) {
+            Long deptId = UserContext.require().deptId();
+            if (deptId != null && deptId > 0) {
+                cols.add("dept_id");
+                args.add(deptId);
+            }
+        }
 
         String placeholders = String.join(", ", cols.stream().map(c -> "?").toList());
         String sql = "INSERT INTO " + ctx.table() + " (" + String.join(", ", cols) + ") VALUES (" + placeholders + ")";
@@ -651,9 +680,10 @@ public class DataService {
         return seconds * 1_000_000L + (SEQ.getAndIncrement() & 0xFFFFFL);
     }
 
-    /** 子表行列表：只能看得到自己父行下的子行。 */
+    /** 子表行列表：父行可见才看得到子行，行范围沿用父实体（主表规则下推）。 */
     public List<Map<String, Object>> subList(Long parentEntityId, Long parentId,
                                              Long childEntityId, String foreignKey) {
+        Ctx parent = context(parentEntityId);
         detail(parentEntityId, parentId);
         Ctx child = context(childEntityId);
         FieldMeta fk = requireForeign(child, foreignKey);
@@ -661,7 +691,7 @@ public class DataService {
         List<Object> args = new ArrayList<>();
         args.add(UserContext.tenantId());
         args.add(parentId);
-        appendRowScope(child, where, args);
+        appendRowScope(child, parent.perm(), where, args);
         return jdbcTemplate.queryForList(
                 "SELECT " + selectColumns(child) + " FROM " + child.table() + where
                         + " ORDER BY id ASC LIMIT 200", args.toArray());

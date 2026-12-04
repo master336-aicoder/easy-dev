@@ -373,7 +373,7 @@
 
     <el-drawer v-model="permVisible" :title="`数据权限 · ${permEntityName}`" size="920px">
       <el-alert type="info" :closable="false" show-icon class="lock-tip"
-                title="按角色控制运行时能读哪些字段、能写哪些字段、能看哪些行；同一角色多条规则取并集（行范围取最宽）。未配置任何规则时不受限制" />
+                title="按角色控制运行时能读哪些字段、能写哪些字段、能看哪些行；同一角色多条规则取并集（行范围取最宽：全部 &gt; 本部门及下级 &gt; 本部门 &gt; 仅本人）。未配置任何规则时不受限制" />
 
       <div class="perm-head">
         <span class="field-title">权限规则（{{ perms.length }}）</span>
@@ -381,6 +381,7 @@
           <el-button size="small" type="primary" @click="openPermForm()">
             <el-icon><Plus /></el-icon> 新增规则
           </el-button>
+          <el-button size="small" @click="permLogVisible = true">变更记录（{{ permLogs.length }}）</el-button>
           <el-button size="small" @click="loadPerms">刷新</el-button>
         </div>
       </div>
@@ -412,10 +413,10 @@
             </template>
           </template>
         </el-table-column>
-        <el-table-column label="行范围" width="130">
+        <el-table-column label="行范围" width="150">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.rowScope === 'SELF' ? 'warning' : 'success'" effect="plain">
-              {{ row.rowScope === 'SELF' ? '仅本人创建' : '全部数据' }}
+            <el-tag size="small" :type="row.rowScope === 'ALL' ? 'success' : 'warning'" effect="plain">
+              {{ scopeLabel(row.rowScope) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -465,6 +466,9 @@
             <el-radio-button v-for="s in ROW_SCOPES" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
           </el-radio-group>
         </el-form-item>
+        <el-form-item v-if="permForm.rowScope === 'DEPT' || permForm.rowScope === 'DEPT_SUB'" label=" ">
+          <span class="perm-hint">按行的 dept_id 过滤，需要实体已有 dept_id 字段；新增数据自动归属当前用户所在部门</span>
+        </el-form-item>
         <el-form-item label="状态">
           <el-switch v-model="permForm.status" :active-value="1" :inactive-value="0"
                      active-text="启用" inactive-text="停用" />
@@ -475,6 +479,36 @@
         <el-button type="primary" :loading="permSaving" @click="savePerm">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-drawer v-model="permLogVisible" :title="`权限变更记录 · ${permEntityName}`" size="720px">
+      <el-table :data="permLogs" border size="small" v-loading="permLogLoading">
+        <el-table-column label="时间" prop="createdAt" width="160" />
+        <el-table-column label="动作" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="permActionType(row.action)" effect="plain">{{ permActionText(row.action) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="角色ID" prop="roleId" width="90" />
+        <el-table-column label="行范围" width="130">
+          <template #default="{ row }">{{ scopeLabel(row.rowScope) }}</template>
+        </el-table-column>
+        <el-table-column label="可读字段" min-width="120">
+          <template #default="{ row }">{{ row.readFields || '全部' }}</template>
+        </el-table-column>
+        <el-table-column label="可写字段" min-width="120">
+          <template #default="{ row }">{{ row.writeFields || '全部' }}</template>
+        </el-table-column>
+        <el-table-column label="操作人" width="110">
+          <template #default="{ row }">{{ row.operatorName || row.operatorId }}</template>
+        </el-table-column>
+        <template #empty>
+          <div class="field-empty">还没有变更记录</div>
+        </template>
+      </el-table>
+      <template #footer>
+        <el-button @click="permLogVisible = false">关闭</el-button>
+      </template>
+    </el-drawer>
   </div>
 </template>
 
@@ -490,9 +524,13 @@ import {
   createDataPerm,
   deleteDataPerm,
   fetchDataPerms,
+  fetchPermLogs,
+  scopeLabel,
   splitFields,
   updateDataPerm,
-  type DataPermRow
+  type DataPermLogRow,
+  type DataPermRow,
+  type RowScope
 } from '@/api/dataPerm'
 import { fetchModuleTree, type ModuleNode } from '@/api/module'
 import {
@@ -605,9 +643,26 @@ const permForm = reactive({
   roleId: undefined as number | undefined,
   readFields: [] as string[],
   writeFields: [] as string[],
-  rowScope: 'ALL' as 'ALL' | 'SELF',
+  rowScope: 'ALL' as RowScope,
   status: 1
 })
+const permLogs = ref<DataPermLogRow[]>([])
+const permLogLoading = ref(false)
+const permLogVisible = ref(false)
+
+function permActionText(action: string): string {
+  if (action === 'CREATE') return '新增'
+  if (action === 'UPDATE') return '修改'
+  if (action === 'DELETE') return '删除'
+  return action
+}
+
+function permActionType(action: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (action === 'CREATE') return 'success'
+  if (action === 'UPDATE') return 'warning'
+  if (action === 'DELETE') return 'danger'
+  return 'info'
+}
 const reviewVisible = ref(false)
 const reviews = ref<FieldReviewRow[]>([])
 const reviewSubmitting = ref(false)
@@ -1010,8 +1065,19 @@ async function loadPerms() {
   permLoading.value = true
   try {
     perms.value = await fetchDataPerms(permEntityId.value)
+    await loadPermLogs()
   } finally {
     permLoading.value = false
+  }
+}
+
+async function loadPermLogs() {
+  if (!permEntityId.value) return
+  permLogLoading.value = true
+  try {
+    permLogs.value = await fetchPermLogs(permEntityId.value)
+  } finally {
+    permLogLoading.value = false
   }
 }
 
@@ -1021,7 +1087,7 @@ function openPermForm(row?: DataPermRow) {
     permForm.roleId = row.roleId
     permForm.readFields = splitFields(row.readFields)
     permForm.writeFields = splitFields(row.writeFields)
-    permForm.rowScope = row.rowScope === 'SELF' ? 'SELF' : 'ALL'
+    permForm.rowScope = (row.rowScope || 'ALL') as RowScope
     permForm.status = row.status
   } else {
     permForm.id = 0
@@ -1175,6 +1241,12 @@ onMounted(async () => {
 
 .perm-tag {
   margin: 2px 4px 2px 0;
+}
+
+.perm-hint {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .publish-head {
