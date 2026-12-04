@@ -35,6 +35,8 @@ public class DataService {
     private static final Set<String> FILTER_OPS = Set.of(
             "eq", "ne", "like", "gt", "ge", "lt", "le", "in", "isnull", "notnull");
     private static final int MAX_FILTERS = 10;
+    private static final int MAX_OR_GROUPS = 5;
+    private static final int MAX_GROUP_FILTERS = 10;
     private static final int MAX_IN_VALUES = 50;
 
     private final MetaMapper metaMapper;
@@ -139,73 +141,157 @@ public class DataService {
         } catch (Exception e) {
             return;
         }
-        if (filters == null || !filters.isArray()) {
+        int applied = 0;
+        if (filters != null && filters.isArray()) {
+            for (JsonNode f : filters) {
+                if (applied >= MAX_FILTERS) {
+                    break;
+                }
+                if (!filterEnabled(f, ctx)) {
+                    continue;
+                }
+                StringBuilder cond = new StringBuilder();
+                if (!appendCondition(ctx, f, cond, args)) {
+                    continue;
+                }
+                where.append(" AND ").append(cond);
+                applied++;
+            }
+        }
+
+        // 或条件组：组间 OR、组内 AND，整体作为一组括号条件与基础 filters 相与
+        JsonNode orGroups;
+        try {
+            orGroups = objectMapper.readTree(view.configJson()).get("orGroups");
+        } catch (Exception e) {
             return;
         }
-        int applied = 0;
-        for (JsonNode f : filters) {
-            if (applied >= MAX_FILTERS) {
+        if (orGroups == null || !orGroups.isArray()) {
+            return;
+        }
+        List<String> groupSql = new ArrayList<>();
+        for (JsonNode group : orGroups) {
+            if (groupSql.size() >= MAX_OR_GROUPS) {
                 break;
             }
-            String field = f.path("field").asText("").trim();
-            String op = f.path("op").asText("eq").trim().toLowerCase();
-            if (field.isEmpty() || !FILTER_OPS.contains(op)) {
+            if (group == null || !group.isArray() || group.isEmpty()) {
                 continue;
             }
-            String column;
-            FieldMeta meta = null;
-            if ("id".equalsIgnoreCase(field)) {
-                column = "id";
-            } else {
-                meta = ctx.byCode().get(field);
-                if (meta == null) {
+            List<String> parts = new ArrayList<>();
+            for (JsonNode f : group) {
+                if (parts.size() >= MAX_GROUP_FILTERS) {
+                    break;
+                }
+                if (!filterEnabled(f, ctx)) {
                     continue;
                 }
-                column = columnOf(meta);
-                if (!COLUMN_PATTERN.matcher(column).matches()) {
-                    continue;
+                StringBuilder cond = new StringBuilder();
+                if (appendCondition(ctx, f, cond, args)) {
+                    parts.add(cond.toString());
                 }
             }
-            String raw = f.path("value").asText("");
-            switch (op) {
-                case "isnull" -> where.append(" AND ").append(column).append(" IS NULL");
-                case "notnull" -> where.append(" AND ").append(column).append(" IS NOT NULL");
-                case "in" -> {
-                    List<String> parts = new ArrayList<>();
-                    for (String s : raw.split(",")) {
-                        String v = s.trim();
-                        if (!v.isEmpty() && parts.size() < MAX_IN_VALUES) {
-                            parts.add(v);
-                        }
-                    }
-                    if (parts.isEmpty()) {
-                        continue;
-                    }
-                    where.append(" AND ").append(column).append(" IN (")
-                            .append(String.join(", ", parts.stream().map(p -> "?").toList())).append(")");
-                    for (String p : parts) {
-                        args.add(coerceFilterValue(meta, p));
-                    }
-                }
-                default -> {
-                    if (raw.isBlank()) {
-                        continue;
-                    }
-                    String sqlOp = switch (op) {
-                        case "ne" -> "<>";
-                        case "like" -> "LIKE";
-                        case "gt" -> ">";
-                        case "ge" -> ">=";
-                        case "lt" -> "<";
-                        case "le" -> "<=";
-                        default -> "=";
-                    };
-                    where.append(" AND ").append(column).append(" ").append(sqlOp).append(" ?");
-                    args.add("like".equals(op) ? "%" + raw.trim() + "%" : coerceFilterValue(meta, raw));
-                }
+            if (!parts.isEmpty()) {
+                groupSql.add("(" + String.join(" AND ", parts) + ")");
             }
-            applied++;
         }
+        if (!groupSql.isEmpty()) {
+            where.append(" AND (").append(String.join(" OR ", groupSql)).append(")");
+        }
+    }
+
+    /** 条件可整体关闭（enabled=false），用于设计器临时停用而不删除。 */
+    private boolean filterEnabled(JsonNode f, Ctx ctx) {
+        return f != null && f.isObject() && f.path("enabled").asBoolean(true);
+    }
+
+    /**
+     * 单条条件拼成 SQL 片段（不带 AND 前缀）。返回 false 表示该条件不成立、应跳过。
+     * 字段名走元数据白名单，操作符走枚举，值全部占位符。
+     */
+    private boolean appendCondition(Ctx ctx, JsonNode f, StringBuilder out, List<Object> args) {
+        String field = f.path("field").asText("").trim();
+        String op = f.path("op").asText("eq").trim().toLowerCase();
+        if (field.isEmpty() || !FILTER_OPS.contains(op)) {
+            return false;
+        }
+        String column;
+        FieldMeta meta = null;
+        if ("id".equalsIgnoreCase(field)) {
+            column = "id";
+        } else {
+            meta = ctx.byCode().get(field);
+            if (meta == null) {
+                return false;
+            }
+            column = columnOf(meta);
+            if (!COLUMN_PATTERN.matcher(column).matches()) {
+                return false;
+            }
+        }
+        String raw = resolveContextValue(f.path("value").asText(""));
+        switch (op) {
+            case "isnull" -> out.append(column).append(" IS NULL");
+            case "notnull" -> out.append(column).append(" IS NOT NULL");
+            case "in" -> {
+                List<String> parts = new ArrayList<>();
+                for (String s : raw.split(",")) {
+                    String v = s.trim();
+                    if (!v.isEmpty() && parts.size() < MAX_IN_VALUES) {
+                        parts.add(v);
+                    }
+                }
+                if (parts.isEmpty()) {
+                    return false;
+                }
+                out.append(column).append(" IN (")
+                        .append(String.join(", ", parts.stream().map(p -> "?").toList())).append(")");
+                for (String p : parts) {
+                    args.add(coerceFilterValue(meta, p));
+                }
+            }
+            default -> {
+                if (raw.isBlank()) {
+                    return false;
+                }
+                String sqlOp = switch (op) {
+                    case "ne" -> "<>";
+                    case "like" -> "LIKE";
+                    case "gt" -> ">";
+                    case "ge" -> ">=";
+                    case "lt" -> "<";
+                    case "le" -> "<=";
+                    default -> "=";
+                };
+                out.append(column).append(" ").append(sqlOp).append(" ?");
+                args.add("like".equals(op) ? "%" + raw.trim() + "%" : coerceFilterValue(meta, raw));
+            }
+        }
+        return true;
+    }
+
+    /** 筛选值中的 ${var} 上下文变量：只支持白名单，未知变量原样返回（后端校验已拦住）。 */
+    private String resolveContextValue(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String value = raw.trim();
+        if (value.length() <= 3 || !value.startsWith("${") || !value.endsWith("}")) {
+            return raw;
+        }
+        String var = value.substring(2, value.length() - 1).trim();
+        return switch (var) {
+            case "currentUserId" -> String.valueOf(UserContext.userId());
+            case "currentUsername" -> {
+                String name = UserContext.require().username();
+                yield name == null ? "" : name;
+            }
+            case "currentDeptId" -> {
+                Long deptId = UserContext.require().deptId();
+                yield deptId == null ? "" : String.valueOf(deptId);
+            }
+            case "today" -> java.time.LocalDate.now().toString();
+            default -> raw;
+        };
     }
 
     /** 筛选值按字段类型转换；转换失败时按字符串比较（不阻断查询）。 */

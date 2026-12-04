@@ -39,6 +39,8 @@ export interface ViewConfig {
   sort?: { field: string; order: string }
   pageSize?: number
   filters?: ViewFilter[]
+  /** 或条件组：组间 OR、组内 AND，与 filters 之间仍为 AND。 */
+  orGroups?: ViewFilter[][]
 }
 
 export function fetchViews(entityId: number, keyword?: string): Promise<ViewRow[]> {

@@ -150,6 +150,40 @@
           <el-button link type="primary" :disabled="filters.length >= 10" @click="addFilter">
             + 添加筛选条件（最多 10 条）
           </el-button>
+
+          <el-divider content-position="left">或条件组（组间任一满足，组内全部满足）</el-divider>
+          <div v-for="(g, gi) in orGroups" :key="'g' + gi" class="or-group">
+            <div class="or-group-head">
+              <el-tag size="small" type="warning">组 {{ gi + 1 }}</el-tag>
+              <span v-if="gi > 0" class="or-joiner">OR</span>
+              <el-button link type="danger" @click="removeGroup(gi)">删除组</el-button>
+            </div>
+            <div v-for="(f, fi) in g" :key="fi" class="filter-row">
+              <el-select v-model="f.field" placeholder="字段" style="width: 190px" filterable>
+                <el-option label="主键 id" value="id" />
+                <el-option v-for="col in columns" :key="col.field" :label="col.label || col.field" :value="col.field" />
+              </el-select>
+              <el-select v-model="f.op" style="width: 140px">
+                <el-option v-for="o in FILTER_OPS" :key="o.value" :label="o.label" :value="o.value" />
+              </el-select>
+              <el-input
+                v-if="f.op !== 'isnull' && f.op !== 'notnull'"
+                v-model="f.value"
+                :placeholder="f.op === 'in' ? '多个值用逗号分隔' : '值或 ${currentUserId}'"
+                style="width: 240px"
+              />
+              <el-button link type="danger" @click="removeGroupFilter(gi, fi)">删除</el-button>
+            </div>
+            <el-button link type="primary" :disabled="g.length >= 10" @click="addGroupFilter(gi)">
+              + 组内条件（AND，最多 10 条）
+            </el-button>
+          </div>
+          <el-button link type="primary" :disabled="orGroups.length >= 5" @click="addGroup">
+            + 添加或条件组（最多 5 组）
+          </el-button>
+          <div class="filter-hint">
+            值可引用上下文变量：${currentUserId} / ${currentUsername} / ${currentDeptId} / ${today}
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="实时预览" name="preview">
@@ -236,6 +270,8 @@ const FILTER_OPS = [
 ]
 
 const filters = ref<ViewFilter[]>([])
+/** 或条件组：外层 OR、内层 AND。 */
+const orGroups = ref<ViewFilter[][]>([])
 
 function addFilter() {
   if (filters.value.length >= 10) return
@@ -244,6 +280,25 @@ function addFilter() {
 
 function removeFilter(index: number) {
   filters.value.splice(index, 1)
+}
+
+function addGroup() {
+  if (orGroups.value.length >= 5) return
+  orGroups.value.push([{ field: columns.value[0]?.field || 'id', op: 'eq', value: '' }])
+}
+
+function removeGroup(index: number) {
+  orGroups.value.splice(index, 1)
+}
+
+function addGroupFilter(gi: number) {
+  const group = orGroups.value[gi]
+  if (!group || group.length >= 10) return
+  group.push({ field: columns.value[0]?.field || 'id', op: 'eq', value: '' })
+}
+
+function removeGroupFilter(gi: number, fi: number) {
+  orGroups.value[gi]?.splice(fi, 1)
 }
 
 const previewRows = ref<Record<string, unknown>[]>([])
@@ -305,6 +360,7 @@ async function openCreate() {
   sortOrder.value = 'desc'
   pageSize.value = 20
   filters.value = []
+  orGroups.value = []
   tab.value = 'columns'
   await resetColumns()
   previewRows.value = []
@@ -323,6 +379,7 @@ async function openEdit(row: ViewRow) {
   sortOrder.value = 'desc'
   pageSize.value = 20
   filters.value = []
+  orGroups.value = []
   let cfg: ViewConfig | null = null
   try {
     cfg = detail.configJson ? (JSON.parse(detail.configJson) as ViewConfig) : null
@@ -342,6 +399,9 @@ async function openEdit(row: ViewRow) {
     pageSize.value = cfg.pageSize || 20
     filters.value = Array.isArray(cfg.filters)
       ? cfg.filters.map(f => ({ field: f.field, op: f.op || 'eq', value: f.value ?? '' }))
+      : []
+    orGroups.value = Array.isArray(cfg.orGroups)
+      ? cfg.orGroups.map(g => (Array.isArray(g) ? g : []).map(f => ({ field: f.field, op: f.op || 'eq', value: f.value ?? '' })))
       : []
   } else {
     await resetColumns()
@@ -398,7 +458,10 @@ function buildConfig(): string {
       sortable: c.sortable
     })),
     pageSize: pageSize.value,
-    filters: filters.value.map(f => ({ field: f.field, op: f.op, value: f.value ?? '' }))
+    filters: filters.value.map(f => ({ field: f.field, op: f.op, value: f.value ?? '' })),
+    orGroups: orGroups.value
+      .filter(g => g.length > 0)
+      .map(g => g.map(f => ({ field: f.field, op: f.op, value: f.value ?? '' })))
   }
   if (sortField.value) {
     cfg.sort = { field: sortField.value, order: sortOrder.value }
@@ -421,6 +484,17 @@ async function submit() {
   )
   if (badFilter) {
     ElMessage.warning('请补全筛选条件的字段、操作符与值')
+    return
+  }
+  if (orGroups.value.some(g => g.length === 0)) {
+    ElMessage.warning('或条件组不能为空，请删除空组后再保存')
+    return
+  }
+  const badGroupFilter = orGroups.value.some(g =>
+    g.some(f => !f.field || !f.op || (!['isnull', 'notnull'].includes(f.op) && !String(f.value ?? '').trim()))
+  )
+  if (badGroupFilter) {
+    ElMessage.warning('请补全或条件组里的字段、操作符与值')
     return
   }
   saving.value = true
@@ -513,6 +587,29 @@ onMounted(loadApps)
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+}
+.or-group {
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: #fafafa;
+}
+.or-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.or-joiner {
+  color: #e6a23c;
+  font-size: 12px;
+  font-weight: 600;
+}
+.filter-hint {
+  margin-top: 8px;
+  color: #909399;
+  font-size: 12px;
 }
 .designer {
   margin-top: 8px;

@@ -29,10 +29,13 @@
           </div>
         </el-card>
 
-        <div v-if="activeFilters.length" class="filter-chips">
+        <div v-if="activeFilters.length || activeOrGroups.length" class="filter-chips">
           <span class="chips-label">视图条件</span>
           <el-tag v-for="(f, i) in activeFilters" :key="i" type="info" effect="plain" size="small" class="chip">
             {{ filterText(f) }}
+          </el-tag>
+          <el-tag v-for="(g, gi) in activeOrGroups" :key="'g' + gi" type="warning" effect="plain" size="small" class="chip">
+            （{{ groupText(g) }}）
           </el-tag>
         </div>
 
@@ -170,6 +173,14 @@ const FILTER_OP_TEXT: Record<string, string> = {
 
 // 视图配置里的筛选条件由服务端下推，这里只做展示，让用户知道当前列表不是全量数据。
 const activeFilters = computed(() => (viewConfig.value?.filters || []).filter(f => f && f.field))
+// 或条件组：每组内部为 AND，组之间为 OR，展示为多颗括号标签。
+const activeOrGroups = computed(() =>
+  (viewConfig.value?.orGroups || []).filter(g => Array.isArray(g) && g.some(f => f && f.field))
+)
+
+function groupText(g: { field: string; op: string; value?: string }[]) {
+  return g.filter(f => f && f.field).map(filterText).join(' 且 ')
+}
 
 function filterText(f: { field: string; op: string; value?: string }) {
   const col = columns.value.find(c => c.field === f.field)

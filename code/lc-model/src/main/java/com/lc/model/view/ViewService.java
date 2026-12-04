@@ -35,6 +35,12 @@ public class ViewService {
             "eq", "ne", "like", "gt", "ge", "lt", "le", "in", "isnull", "notnull");
     private static final int MAX_COLUMNS = 50;
     private static final int MAX_FILTERS = 10;
+    /** 或条件组：组间 OR、组内 AND，最多 5 组、每组 10 条。 */
+    private static final int MAX_OR_GROUPS = 5;
+    private static final int MAX_GROUP_FILTERS = 10;
+    /** 筛选值可引用的上下文变量。 */
+    private static final Set<String> CONTEXT_VARS = Set.of(
+            "currentUserId", "currentUsername", "currentDeptId", "today");
 
     private final ViewMapper viewMapper;
     private final EntityMapper entityMapper;
@@ -289,28 +295,74 @@ public class ViewService {
                 throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件不能超过 " + MAX_FILTERS + " 条");
             }
             for (JsonNode f : filters) {
-                if (!f.isObject()) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件必须是对象");
-                }
-                String field = f.path("field").asText("").trim();
-                if (field.isEmpty()) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件的 field 不能为空");
-                }
-                if (!"id".equals(field) && !types.containsKey(field)) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 不在实体中");
-                }
-                String op = f.path("op").asText("eq").trim().toLowerCase();
-                if (!FILTER_OPS.contains(op)) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "不支持的筛选操作符：" + op);
-                }
-                if (!"isnull".equals(op) && !"notnull".equals(op)) {
-                    String value = f.path("value").asText("");
-                    if (value.isBlank()) {
-                        throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 的值不能为空");
-                    }
-                }
+                validateFilterNode(f, types);
             }
         }
+        validateOrGroups(root.get("orGroups"), types);
+    }
+
+    /** 或条件组：[[cond, cond], [cond]]，组间 OR、组内 AND，与基础 filters 之间仍为 AND。 */
+    private void validateOrGroups(JsonNode groups, Map<String, String> types) {
+        if (groups == null || groups.isNull()) {
+            return;
+        }
+        if (!groups.isArray()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "或条件组 orGroups 必须是数组");
+        }
+        if (groups.size() > MAX_OR_GROUPS) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "或条件组不能超过 " + MAX_OR_GROUPS + " 组");
+        }
+        for (JsonNode group : groups) {
+            if (!group.isArray()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "每个或条件组必须是条件数组");
+            }
+            if (group.isEmpty()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "或条件组不能为空");
+            }
+            if (group.size() > MAX_GROUP_FILTERS) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "每组筛选条件不能超过 " + MAX_GROUP_FILTERS + " 条");
+            }
+            for (JsonNode f : group) {
+                validateFilterNode(f, types);
+            }
+        }
+    }
+
+    /** 单条筛选条件：字段必须在实体中，操作符在枚举内，值支持 ${var} 上下文变量。 */
+    private void validateFilterNode(JsonNode f, Map<String, String> types) {
+        if (!f.isObject()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件必须是对象");
+        }
+        String field = f.path("field").asText("").trim();
+        if (field.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "筛选条件的 field 不能为空");
+        }
+        if (!"id".equals(field) && !types.containsKey(field)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 不在实体中");
+        }
+        String op = f.path("op").asText("eq").trim().toLowerCase();
+        if (!FILTER_OPS.contains(op)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的筛选操作符：" + op);
+        }
+        if ("isnull".equals(op) || "notnull".equals(op)) {
+            return;
+        }
+        String value = f.path("value").asText("");
+        if (value.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "筛选字段 " + field + " 的值不能为空");
+        }
+        String var = extractVar(value.trim());
+        if (var != null && !CONTEXT_VARS.contains(var)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的上下文变量：" + var);
+        }
+    }
+
+    /** 值为 ${xxx} 时返回变量名；不是变量表达式返回 null。 */
+    private String extractVar(String value) {
+        if (value.length() > 3 && value.startsWith("${") && value.endsWith("}")) {
+            return value.substring(2, value.length() - 1).trim();
+        }
+        return null;
     }
 
     private EntityRow requireEntity(Long tenantId, Long entityId) {
