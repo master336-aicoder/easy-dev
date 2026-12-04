@@ -88,6 +88,53 @@
           <el-input v-model="schemaText" type="textarea" :rows="22" class="json-input" spellcheck="false" />
           <div v-if="jsonError" class="json-error">{{ jsonError }}</div>
         </el-tab-pane>
+        <el-tab-pane label="联动规则" name="rules">
+          <div class="rule-bar">
+            <span class="hint">条件全部成立时对目标字段执行动作；最多 30 条规则</span>
+            <el-button size="small" type="primary" plain :disabled="!schemaText.trim()" @click="addRule">添加规则</el-button>
+          </div>
+          <el-empty v-if="!rulesDraft.length" description="还没有联动规则" :image-size="80" />
+          <div v-for="(rule, ri) in rulesDraft" :key="ri" class="rule-card">
+            <div class="rule-head">
+              <span class="rule-no">规则 {{ ri + 1 }}</span>
+              <el-button link type="danger" size="small" @click="removeRule(ri)">删除</el-button>
+            </div>
+            <div class="rule-line">
+              <span class="rule-label">当</span>
+              <div class="rule-conds">
+                <div v-for="(cond, ci) in rule.when" :key="ci" class="cond-row">
+                  <el-select v-model="cond.field" placeholder="字段" filterable style="width: 150px">
+                    <el-option v-for="f in entityFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+                  </el-select>
+                  <el-select v-model="cond.op" style="width: 110px">
+                    <el-option v-for="o in RULE_OPS" :key="o.value" :label="o.label" :value="o.value" />
+                  </el-select>
+                  <el-input
+                    v-if="cond.op !== 'isnull' && cond.op !== 'notnull'"
+                    v-model="cond.value"
+                    placeholder="比较值（in 用逗号分隔）"
+                    style="width: 190px"
+                  />
+                  <el-button link type="danger" size="small" :disabled="rule.when.length <= 1" @click="removeCond(rule, ci)">
+                    删
+                  </el-button>
+                </div>
+                <el-button link type="primary" size="small" :disabled="rule.when.length >= 5" @click="addCond(rule)">
+                  + 条件
+                </el-button>
+              </div>
+            </div>
+            <div class="rule-line">
+              <span class="rule-label">则</span>
+              <el-select v-model="rule.action" style="width: 130px">
+                <el-option v-for="a in RULE_ACTIONS" :key="a.value" :label="a.label" :value="a.value" />
+              </el-select>
+              <el-select v-model="rule.target" placeholder="目标字段" filterable style="width: 190px; margin-left: 8px">
+                <el-option v-for="f in entityFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+              </el-select>
+            </div>
+          </div>
+        </el-tab-pane>
         <el-tab-pane label="实时预览" name="preview">
           <div class="preview-box">
             <form-renderer :schema="parsedSchema" :model="previewModel" />
@@ -111,7 +158,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
 import { fetchApps, type AppRow } from '@/api/app'
@@ -146,6 +193,38 @@ const previewVisible = ref(false)
 const previewSchema = ref<Record<string, unknown> | null>(null)
 const previewModel = ref<Record<string, unknown>>({})
 const previewModel2 = ref<Record<string, unknown>>({})
+
+/** 联动规则编辑器：动作/操作符枚举与后端 FormService 保持一致。 */
+const RULE_ACTIONS = [
+  { value: 'SHOW', label: '显示' },
+  { value: 'HIDE', label: '隐藏' },
+  { value: 'ENABLE', label: '启用' },
+  { value: 'DISABLE', label: '禁用' },
+  { value: 'REQUIRED', label: '必填' },
+  { value: 'OPTIONAL', label: '非必填' }
+]
+const RULE_OPS = [
+  { value: 'eq', label: '等于' },
+  { value: 'ne', label: '不等于' },
+  { value: 'in', label: '属于' },
+  { value: 'notnull', label: '有值' },
+  { value: 'isnull', label: '为空' }
+]
+
+interface RuleCondDraft {
+  field: string
+  op: string
+  value: string
+}
+
+interface RuleDraft {
+  target: string
+  action: string
+  when: RuleCondDraft[]
+}
+
+const entityFields = ref<{ code: string; name: string }[]>([])
+const rulesDraft = ref<RuleDraft[]>([])
 
 const form = reactive({
   id: 0,
@@ -220,18 +299,28 @@ async function openCreate() {
   try {
     const temp = await previewDefaultSchema()
     schemaText.value = temp
+    loadRulesFromSchema()
   } catch (e) {
     schemaText.value = ''
   }
 }
 
-async function previewDefaultSchema() {
+async function fetchEntityDetail() {
   const res = await fetch(`/api/model/entity/${entityId.value}`, {
     headers: { Authorization: `Bearer ${localStorage.getItem('lc_token') || ''}` }
   })
   const json = await res.json()
-  const detail = json.data
-  const children = (detail.fields || []).map((f: Record<string, unknown>) => ({
+  return json.data as Record<string, unknown>
+}
+
+/** 按实体字段生成默认 schema 预览文本。 */
+async function previewDefaultSchema() {
+  const detail = await fetchEntityDetail()
+  entityFields.value = ((detail.fields || []) as Record<string, unknown>[]).map(f => ({
+    code: String(f.code),
+    name: String(f.name)
+  }))
+  const children = ((detail.fields || []) as Record<string, unknown>[]).map(f => ({
     type: componentOf(String(f.dataType || 'STRING')),
     field: f.code,
     label: f.name,
@@ -287,7 +376,90 @@ async function openEdit(row: FormRow) {
   jsonError.value = ''
   tab.value = 'json'
   drawerVisible.value = true
+  try {
+    const entityDetail = await fetchEntityDetail()
+    entityFields.value = ((entityDetail.fields || []) as Record<string, unknown>[]).map(f => ({
+      code: String(f.code),
+      name: String(f.name)
+    }))
+  } catch (e) {
+    entityFields.value = []
+  }
+  loadRulesFromSchema()
 }
+
+/** 把 schema 里的 rules 读进编辑草稿。 */
+function loadRulesFromSchema() {
+  const raw = parsedSchema.value?.rules
+  if (!Array.isArray(raw)) {
+    rulesDraft.value = []
+    return
+  }
+  rulesDraft.value = raw.map((r: Record<string, unknown>) => ({
+    target: String(r.target || ''),
+    action: String(r.action || 'HIDE').toUpperCase(),
+    when: Array.isArray(r.when)
+      ? (r.when as Record<string, unknown>[]).map(c => ({
+          field: String(c.field || ''),
+          op: String(c.op || 'eq'),
+          value: c.value === undefined || c.value === null ? '' : String(c.value)
+        }))
+      : [{ field: '', op: 'eq', value: '' }]
+  }))
+}
+
+/** 把编辑草稿写回 schemaText，让 JSON 与规则两个页签一致。 */
+function syncRules() {
+  const base = parsedSchema.value
+  if (!base) return
+  const next = { ...base } as Record<string, unknown>
+  next.rules = rulesDraft.value.map(r => ({
+    target: r.target,
+    action: r.action,
+    when: r.when.map(c => {
+      const cond: Record<string, unknown> = { field: c.field, op: c.op }
+      if (c.op !== 'isnull' && c.op !== 'notnull') cond.value = c.value
+      return cond
+    })
+  }))
+  schemaText.value = JSON.stringify(next, null, 2)
+}
+
+function addRule() {
+  if (rulesDraft.value.length >= 30) {
+    ElMessage.warning('最多 30 条规则')
+    return
+  }
+  rulesDraft.value.push({ target: '', action: 'HIDE', when: [{ field: '', op: 'eq', value: '' }] })
+  syncRules()
+}
+
+function removeRule(index: number) {
+  rulesDraft.value.splice(index, 1)
+  syncRules()
+}
+
+function addCond(rule: RuleDraft) {
+  if (rule.when.length >= 5) {
+    ElMessage.warning('单条规则最多 5 个条件')
+    return
+  }
+  rule.when.push({ field: '', op: 'eq', value: '' })
+  syncRules()
+}
+
+function removeCond(rule: RuleDraft, index: number) {
+  rule.when.splice(index, 1)
+  syncRules()
+}
+
+// 规则页签的编码改动同样要回写到 schemaText
+watch(rulesDraft, () => syncRules(), { deep: true })
+
+// tab 切换不触发 openEdit，切回规则页签需要重新从 JSON 读取
+watch(tab, value => {
+  if (value === 'rules') loadRulesFromSchema()
+})
 
 async function openPreview(row: FormRow) {
   const text = await fetchFormSchema(row.id)
@@ -308,6 +480,7 @@ function formatJson() {
 async function resetDefault() {
   await ElMessageBox.confirm('将按实体当前字段重建表单结构，未保存的修改会丢失', '提示', { type: 'warning' })
   schemaText.value = await previewDefaultSchema()
+  loadRulesFromSchema()
 }
 
 async function submit() {
@@ -456,5 +629,66 @@ onMounted(loadApps)
   border: 1px dashed #dcdfe6;
   border-radius: 6px;
   background: #fcfcfd;
+}
+
+.rule-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.rule-bar .hint {
+  flex: 1;
+  font-size: 12px;
+  color: #909399;
+}
+
+.rule-card {
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  padding: 10px 12px 12px;
+  margin-bottom: 10px;
+  background: #fcfcfd;
+}
+
+.rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.rule-no {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6f5cf1;
+}
+
+.rule-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.rule-label {
+  flex: none;
+  width: 22px;
+  line-height: 32px;
+  font-size: 12px;
+  color: #606266;
+}
+
+.rule-conds {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cond-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

@@ -28,6 +28,11 @@ public class FormService {
 
     private static final Pattern CODE_PATTERN = Pattern.compile("^[a-z][a-z0-9_]{1,40}$");
     private static final Set<String> MODES = Set.of("CREATE", "EDIT", "VIEW");
+    /** 联动规则约束：动作枚举、比较符枚举、条数上限。 */
+    public static final Set<String> RULE_ACTIONS = Set.of("SHOW", "HIDE", "ENABLE", "DISABLE", "REQUIRED", "OPTIONAL");
+    public static final Set<String> RULE_OPS = Set.of("eq", "ne", "in", "notnull", "isnull");
+    public static final int MAX_RULES = 30;
+    public static final int MAX_WHEN = 5;
 
     private final FormMapper formMapper;
     private final EntityMapper entityMapper;
@@ -281,6 +286,7 @@ public class FormService {
             throw new BizException(ErrorCode.BAD_REQUEST, "表单缺少 children 数组");
         }
         walk(children, byCode, errors);
+        validateRules(root.get("rules"), byCode, errors);
         if (!errors.isEmpty()) {
             String msg = errors.stream().limit(5).collect(Collectors.joining("；"));
             throw new BizException(ErrorCode.BAD_REQUEST, "表单配置校验失败：" + msg
@@ -315,6 +321,59 @@ public class FormService {
             JsonNode sub = node.get("children");
             if (sub != null && sub.isArray()) {
                 walk(sub, byCode, errors);
+            }
+        }
+    }
+
+    /** 联动规则：target/action/when 三项都必须指向实体里真实存在的字段。 */
+    private void validateRules(JsonNode rules, Map<String, FieldRow> byCode, List<String> errors) {
+        if (rules == null || rules.isNull()) {
+            return;
+        }
+        if (!rules.isArray()) {
+            errors.add("rules 必须是数组");
+            return;
+        }
+        if (rules.size() > MAX_RULES) {
+            errors.add("联动规则最多 " + MAX_RULES + " 条");
+            return;
+        }
+        int i = 0;
+        for (JsonNode rule : rules) {
+            i++;
+            String target = rule.path("target").asText("");
+            if (target.isBlank() || !byCode.containsKey(target)) {
+                errors.add("第 " + i + " 条规则的目标字段 " + (target.isBlank() ? "(空)" : target) + " 不在实体中");
+            }
+            String action = rule.path("action").asText("").toUpperCase();
+            if (!RULE_ACTIONS.contains(action)) {
+                errors.add("第 " + i + " 条规则的动作 " + action + " 不合法");
+            }
+            JsonNode when = rule.get("when");
+            if (when == null || !when.isArray() || when.size() == 0) {
+                errors.add("第 " + i + " 条规则缺少 when 条件");
+                continue;
+            }
+            if (when.size() > MAX_WHEN) {
+                errors.add("第 " + i + " 条规则的 when 条件最多 " + MAX_WHEN + " 个");
+                continue;
+            }
+            int j = 0;
+            for (JsonNode cond : when) {
+                j++;
+                String field = cond.path("field").asText("");
+                if (field.isBlank() || !byCode.containsKey(field)) {
+                    errors.add("第 " + i + " 条规则第 " + j + " 个条件的字段 " + (field.isBlank() ? "(空)" : field) + " 不在实体中");
+                }
+                String op = cond.path("op").asText("");
+                if (!RULE_OPS.contains(op)) {
+                    errors.add("第 " + i + " 条规则第 " + j + " 个条件的操作符 " + op + " 不合法");
+                } else if (!"isnull".equals(op) && !"notnull".equals(op)) {
+                    String value = cond.path("value").asText("");
+                    if (value.isBlank()) {
+                        errors.add("第 " + i + " 条规则第 " + j + " 个条件缺少比较值");
+                    }
+                }
             }
         }
     }
