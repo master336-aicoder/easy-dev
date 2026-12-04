@@ -2,7 +2,7 @@ package com.lc.model.entity;
 
 import java.util.List;
 
-/** 实体详情：实体本体 + 字段列表。 */
+/** 实体详情：实体本体 + 字段列表 + 已发布（锁定）字段编码。 */
 public class EntityDetail {
 
     private Long id;
@@ -15,6 +15,7 @@ public class EntityDetail {
     private String remark;
     private Integer status;
     private List<FieldRow> fields;
+    private List<String> lockedFields;
 
     public Long getId() {
         return id;
@@ -94,5 +95,13 @@ public class EntityDetail {
 
     public void setFields(List<FieldRow> fields) {
         this.fields = fields;
+    }
+
+    public List<String> getLockedFields() {
+        return lockedFields;
+    }
+
+    public void setLockedFields(List<String> lockedFields) {
+        this.lockedFields = lockedFields;
     }
 }

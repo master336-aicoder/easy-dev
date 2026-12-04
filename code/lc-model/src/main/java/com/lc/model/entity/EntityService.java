@@ -8,12 +8,18 @@ import com.lc.model.app.AppRow;
 import com.lc.model.module.ModuleMapper;
 import com.lc.model.module.ModuleRow;
 import com.lc.model.security.AdminGuard;
+import com.lc.model.review.FieldReviewService;
+import com.lc.model.review.FieldReviewRow;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -30,13 +36,18 @@ public class EntityService {
     private final EntityMapper entityMapper;
     private final AppMapper appMapper;
     private final ModuleMapper moduleMapper;
+    private final ReleaseMapper releaseMapper;
+    private final FieldReviewService reviewService;
     private final AdminGuard adminGuard;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public EntityService(EntityMapper entityMapper, AppMapper appMapper,
-                         ModuleMapper moduleMapper, AdminGuard adminGuard) {
+    public EntityService(EntityMapper entityMapper, AppMapper appMapper, ModuleMapper moduleMapper,
+                         ReleaseMapper releaseMapper, FieldReviewService reviewService, AdminGuard adminGuard) {
         this.entityMapper = entityMapper;
         this.appMapper = appMapper;
         this.moduleMapper = moduleMapper;
+        this.releaseMapper = releaseMapper;
+        this.reviewService = reviewService;
         this.adminGuard = adminGuard;
     }
 
@@ -66,6 +77,7 @@ public class EntityService {
         detail.setRemark(row.remark());
         detail.setStatus(row.status());
         detail.setFields(entityMapper.listFields(id));
+        detail.setLockedFields(new ArrayList<>(baseline(tenantId, id).keySet()));
         return detail;
     }
 
@@ -115,6 +127,7 @@ public class EntityService {
         cmd.setPkStrategy(normalizePk(form.pkStrategy()));
         cmd.setRemark(form.remark());
         cmd.setUserId(UserContext.require().userId());
+        guardPublishedFields(tenantId, id, form.fields());
         entityMapper.update(cmd);
         entityMapper.deleteFields(id);
         saveFields(tenantId, id, form.fields());
@@ -143,6 +156,86 @@ public class EntityService {
     }
 
     // ---------------- 内部 ----------------
+
+    /**
+     * 已发布字段锁定：字段一旦随发布落成物理列，改结构或删字段必须先进评审单，
+     * 审批通过（APPROVED）且与本次提交的结构指纹一致时放行，并置为 APPLIED。
+     */
+    private void guardPublishedFields(Long tenantId, Long entityId, List<EntityForm.FieldForm> forms) {
+        Map<String, String> base = baseline(tenantId, entityId);
+        if (base.isEmpty()) {
+            return;
+        }
+        Map<String, EntityForm.FieldForm> incoming = new LinkedHashMap<>();
+        if (forms != null) {
+            for (EntityForm.FieldForm f : forms) {
+                if (f != null && f.code() != null) {
+                    incoming.put(f.code(), f);
+                }
+            }
+        }
+        List<String> blocked = new ArrayList<>();
+        List<Long> applied = new ArrayList<>();
+        for (Map.Entry<String, String> e : base.entrySet()) {
+            String code = e.getKey();
+            EntityForm.FieldForm f = incoming.get(code);
+            if (f == null) {
+                Long reviewId = reviewService.matchApproved(tenantId, entityId, code, FieldReviewService.DROP, null);
+                if (reviewId == null) {
+                    blocked.add("删除字段 " + code);
+                } else {
+                    applied.add(reviewId);
+                }
+                continue;
+            }
+            String after = FieldReviewService.fingerprint(f.dataType(), f.length(), f.scale(),
+                    f.required(), f.uniqueFlag(), f.defaultValue());
+            if (after.equals(e.getValue())) {
+                continue;
+            }
+            Long reviewId = reviewService.matchApproved(tenantId, entityId, code, FieldReviewService.MODIFY, after);
+            if (reviewId == null) {
+                blocked.add("修改字段结构 " + code);
+            } else {
+                applied.add(reviewId);
+            }
+        }
+        if (!blocked.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "以下字段已发布，修改或删除需先提交变更评审并通过审批：" + String.join("、", blocked));
+        }
+        reviewService.markApplied(applied);
+    }
+
+    /** 已发布字段基线：发布快照 + 已生效的变更单；老数据无快照时用当前字段全量兵底。 */
+    private Map<String, String> baseline(Long tenantId, Long entityId) {
+        Map<String, String> base = new LinkedHashMap<>();
+        String snapshot = releaseMapper.latestSnapshot(tenantId, entityId);
+        if (snapshot != null && !snapshot.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(snapshot);
+                root.fieldNames().forEachRemaining(code -> base.put(code, root.get(code).asText()));
+            } catch (Exception ignored) {
+                // 快照损坏时回退到当前字段
+                base.clear();
+            }
+        }
+        if (base.isEmpty() && releaseMapper.maxVersion(tenantId, entityId) > 0) {
+            for (FieldRow f : entityMapper.listFields(entityId)) {
+                base.put(f.getCode(), FieldReviewService.fingerprint(f.getDataType(), f.getLength(),
+                        f.getScale(), f.getRequired(), f.getUniqueFlag(), f.getDefaultValue()));
+            }
+        }
+        // 已生效的变更单把基线推到新结构：MODIFY 用 after 覆盖，DROP 从基线移除
+        for (FieldReviewRow r : reviewService.appliedList(tenantId, entityId)) {
+            if (FieldReviewService.DROP.equals(r.changeType())) {
+                base.remove(r.fieldCode());
+            } else if (r.afterJson() != null && !r.afterJson().isBlank()) {
+                base.put(r.fieldCode(), r.afterJson());
+            }
+        }
+        return base;
+    }
 
     private void saveFields(Long tenantId, Long entityId, List<EntityForm.FieldForm> forms) {
         if (forms == null || forms.isEmpty()) {

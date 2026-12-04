@@ -4,6 +4,8 @@ import com.lc.common.api.ErrorCode;
 import com.lc.common.context.UserContext;
 import com.lc.common.exception.BizException;
 import com.lc.model.security.AdminGuard;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,6 +26,7 @@ public class ReleaseService {
     private final DdlGenerator ddlGenerator;
     private final JdbcTemplate jdbcTemplate;
     private final AdminGuard adminGuard;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ReleaseService(EntityMapper entityMapper, ReleaseMapper releaseMapper,
                           DdlGenerator ddlGenerator, JdbcTemplate jdbcTemplate,
@@ -101,6 +104,7 @@ public class ReleaseService {
         cmd.setTableName(detail.getTableName());
         cmd.setChangeType(changeType);
         cmd.setDdlText(String.join(";\n\n", statements));
+        cmd.setFieldSnapshot(snapshot(fields));
         cmd.setCreatedBy(userId);
         releaseMapper.insert(cmd);
 
@@ -147,6 +151,17 @@ public class ReleaseService {
     }
 
     public record Preview(String changeType, String ddl) {
+    }
+
+    /** 字段结构快照：{字段编码: 结构指纹}，发布时落盘，后续据此判定「已发布字段」被改/被删。 */
+    private String snapshot(List<FieldRow> fields) {
+        ObjectNode root = objectMapper.createObjectNode();
+        for (FieldRow f : fields) {
+            root.put(f.getCode(), com.lc.model.review.FieldReviewService.fingerprint(
+                    f.getDataType(), f.getLength(), f.getScale(), f.getRequired(),
+                    f.getUniqueFlag(), f.getDefaultValue()));
+        }
+        return root.toString();
     }
 
     private boolean tableExists(String tableName) {

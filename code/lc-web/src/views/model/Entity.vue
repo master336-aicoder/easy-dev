@@ -95,16 +95,25 @@
 
       <div class="field-head">
         <span class="field-title">字段列表（顺序决定物理列顺序）</span>
-        <el-button type="primary" plain size="small" @click="addField">
-          <el-icon><Plus /></el-icon> 添加字段
-        </el-button>
+        <div>
+          <el-button size="small" :disabled="!form.id" @click="openReviews">
+            <el-icon><DocumentChecked /></el-icon> 变更评审
+          </el-button>
+          <el-button type="primary" plain size="small" @click="addField">
+            <el-icon><Plus /></el-icon> 添加字段
+          </el-button>
+        </div>
       </div>
+
+      <el-alert v-if="lockedFields.length" type="info" :closable="false" show-icon class="lock-tip"
+                :title="`该实体已发布，${lockedFields.length} 个字段的结构已锁定；改结构或删字段会先被拦截，需在「变更评审」里申请并审批通过后才能保存`" />
 
       <el-table :data="form.fields" border size="small" class="field-table">
         <el-table-column type="index" label="#" width="40" align="center" />
-        <el-table-column label="字段编码" width="130">
+        <el-table-column label="字段编码" width="150">
           <template #default="{ row }">
-            <el-input v-model="row.code" placeholder="name" :disabled="!!row.id" />
+            <el-input v-model="row.code" placeholder="name" :disabled="!!row.id || isLocked(row)" />
+            <el-tag v-if="isLocked(row)" size="small" type="warning" effect="plain">已发布</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="字段名称" width="130">
@@ -213,6 +222,98 @@
     <el-dialog v-model="historyDdlVisible" :title="historyDdlTitle" width="760px">
       <pre class="ddl-box">{{ historyDdl }}</pre>
     </el-dialog>
+
+    <el-drawer v-model="reviewVisible" title="字段变更评审" size="900px">
+      <el-alert type="info" :closable="false" show-icon class="lock-tip"
+                title="已发布字段的结构变更 / 删除必须先在右侧提交申请；审批通过后保存实体即生效（物理列只加不删，删除只下线元数据）" />
+
+      <div class="review-body">
+        <div class="review-form">
+          <div class="review-form-title">提交申请</div>
+          <el-form label-width="78px" size="small">
+            <el-form-item label="字段">
+              <el-select v-model="reviewForm.fieldCode" placeholder="选择已发布字段" @change="onReviewFieldChange">
+                <el-option v-for="code in lockedFields" :key="code" :label="code" :value="code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="变更类型">
+              <el-radio-group v-model="reviewForm.changeType">
+                <el-radio value="MODIFY">改结构</el-radio>
+                <el-radio value="DROP">删除字段</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <template v-if="reviewForm.changeType === 'MODIFY'">
+              <el-form-item label="类型">
+                <el-select v-model="reviewForm.after.dataType">
+                  <el-option v-for="t in FIELD_TYPES" :key="t.value" :label="t.label" :value="t.value" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="长度">
+                <el-input-number v-model="reviewForm.after.length" :min="1" :max="4000"
+                                 controls-position="right" />
+              </el-form-item>
+              <el-form-item label="小数位">
+                <el-input-number v-model="reviewForm.after.scale" :min="0" :max="6"
+                                 controls-position="right" />
+              </el-form-item>
+              <el-form-item label="必填">
+                <el-switch :model-value="reviewForm.after.required === 1"
+                           @change="(v: any) => (reviewForm.after.required = v ? 1 : 0)" />
+              </el-form-item>
+              <el-form-item label="唯一">
+                <el-switch :model-value="reviewForm.after.uniqueFlag === 1"
+                           @change="(v: any) => (reviewForm.after.uniqueFlag = v ? 1 : 0)" />
+              </el-form-item>
+            </template>
+            <el-form-item label="申请说明">
+              <el-input v-model="reviewForm.remark" type="textarea" :rows="2"
+                        placeholder="为什么要改（必填，便于审批）" />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" size="small" :loading="reviewSubmitting" @click="doSubmitReview">
+                提交申请
+              </el-button>
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <div class="review-list">
+          <div class="review-form-title">
+            评审记录
+            <el-button link size="small" @click="loadReviews">刷新</el-button>
+          </div>
+          <el-table :data="reviews" border size="small" max-height="480">
+            <el-table-column prop="fieldCode" label="字段" width="120" />
+            <el-table-column label="类型" width="86" align="center">
+              <template #default="{ row }">{{ row.changeType === 'DROP' ? '删除' : '改结构' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="130" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="STATUS_TYPE[row.status] || 'info'">{{ STATUS_TEXT[row.status] || row.status }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="applicantName" label="申请人" width="90" />
+            <el-table-column prop="remark" label="说明" min-width="140" show-overflow-tooltip />
+            <el-table-column label="操作" width="110" align="center">
+              <template #default="{ row }">
+                <template v-if="row.status === 'PENDING'">
+                  <el-button link type="primary" size="small" @click="doApprove(row)">批准</el-button>
+                  <el-button link type="danger" size="small" @click="doReject(row)">驳回</el-button>
+                </template>
+                <span v-else class="review-done">—</span>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <div class="field-empty">还没有评审记录</div>
+            </template>
+          </el-table>
+        </div>
+      </div>
+
+      <template #footer>
+        <el-button @click="reviewVisible = false">关闭</el-button>
+      </template>
+    </el-drawer>
   </div>
 </template>
 
@@ -220,9 +321,19 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, DocumentChecked } from '@element-plus/icons-vue'
 import { fetchApps, type AppRow } from '@/api/app'
 import { fetchModuleTree, type ModuleNode } from '@/api/module'
+import {
+  REVIEW_STATUS_TEXT as STATUS_TEXT,
+  REVIEW_STATUS_TYPE as STATUS_TYPE,
+  approveFieldReview,
+  fetchFieldReviews,
+  rejectFieldReview,
+  submitFieldReview,
+  type FieldReviewRow,
+  type FieldShape
+} from '@/api/fieldReview'
 import {
   FIELD_TYPES,
   PK_STRATEGIES,
@@ -282,6 +393,17 @@ const historyDdlVisible = ref(false)
 const historyDdl = ref('')
 const historyDdlTitle = ref('')
 
+const lockedFields = ref<string[]>([])
+const reviewVisible = ref(false)
+const reviews = ref<FieldReviewRow[]>([])
+const reviewSubmitting = ref(false)
+const reviewForm = reactive({
+  fieldCode: '',
+  changeType: 'MODIFY' as 'MODIFY' | 'DROP',
+  after: { dataType: 'STRING', length: 100, scale: 0, required: 0, uniqueFlag: 0, defaultValue: '' } as FieldShape,
+  remark: ''
+})
+
 const rules = {
   code: [
     { required: true, message: '请输入实体编码', trigger: 'blur' },
@@ -320,6 +442,83 @@ function pkLabel(value: string) {
 
 function hasLength(type: string) {
   return type === 'STRING' || type === 'DECIMAL'
+}
+
+function isLocked(row: FieldItem) {
+  return !!row.code && lockedFields.value.includes(row.code)
+}
+
+async function openReviews() {
+  reviewVisible.value = true
+  reviewForm.fieldCode = ''
+  reviewForm.changeType = 'MODIFY'
+  reviewForm.remark = ''
+  await loadReviews()
+}
+
+async function loadReviews() {
+  if (!form.id) return
+  reviews.value = await fetchFieldReviews(form.id)
+}
+
+function onReviewFieldChange(code: string) {
+  const row = form.fields.find(f => f.code === code)
+  if (!row) return
+  reviewForm.after = {
+    dataType: row.dataType,
+    length: row.length ?? 0,
+    scale: row.scale ?? 0,
+    required: row.required ?? 0,
+    uniqueFlag: row.uniqueFlag ?? 0,
+    defaultValue: row.defaultValue || ''
+  }
+}
+
+async function doSubmitReview() {
+  if (!form.id) {
+    ElMessage.warning('请先保存实体')
+    return
+  }
+  if (!reviewForm.fieldCode) {
+    ElMessage.warning('请选择要变更的字段')
+    return
+  }
+  if (!reviewForm.remark.trim()) {
+    ElMessage.warning('请填写申请说明')
+    return
+  }
+  reviewSubmitting.value = true
+  try {
+    await submitFieldReview({
+      entityId: form.id,
+      fieldCode: reviewForm.fieldCode,
+      changeType: reviewForm.changeType,
+      after: reviewForm.changeType === 'MODIFY' ? { ...reviewForm.after } : undefined,
+      remark: reviewForm.remark.trim()
+    })
+    ElMessage.success('已提交，等待管理员审批')
+    reviewForm.remark = ''
+    await loadReviews()
+  } finally {
+    reviewSubmitting.value = false
+  }
+}
+
+async function doApprove(row: FieldReviewRow) {
+  await approveFieldReview(row.id)
+  ElMessage.success('已批准，回到字段设计保存实体即生效')
+  await loadReviews()
+}
+
+async function doReject(row: FieldReviewRow) {
+  const result = await ElMessageBox.prompt('驳回理由', '驳回申请', {
+    inputPlaceholder: '选填',
+    confirmButtonText: '确定驳回'
+  }).catch(() => null)
+  if (!result) return
+  await rejectFieldReview(row.id, result.value || undefined)
+  ElMessage.success('已驳回')
+  await loadReviews()
 }
 
 function onTypeChange(row: FieldItem) {
@@ -374,6 +573,7 @@ function reset() {
   form.pkStrategy = 'AUTO'
   form.remark = ''
   form.fields = []
+  lockedFields.value = []
   formRef.value?.clearValidate()
 }
 
@@ -392,6 +592,7 @@ async function openEdit(row: EntityRow) {
   form.pkStrategy = detail.pkStrategy
   form.remark = detail.remark || ''
   form.fields = detail.fields.map(f => ({ ...f }))
+  lockedFields.value = detail.lockedFields || []
   tableName.value = detail.tableName
   drawerVisible.value = true
 }
@@ -445,7 +646,22 @@ async function submit() {
       fields: form.fields.map((f, i) => ({ ...f, sort: i }))
     }
     if (form.id) {
-      await updateEntity(form.id, payload)
+      try {
+        await updateEntity(form.id, payload)
+      } catch (e: any) {
+        const msg = String(e?.message || '')
+        if (msg.includes('已发布')) {
+          ElMessageBox.confirm(`${msg}`, '已发布字段锁定', {
+            confirmButtonText: '去提交评审',
+            cancelButtonText: '先不改了',
+            type: 'warning'
+          })
+            .then(() => openReviews())
+            .catch(() => undefined)
+          return
+        }
+        throw e
+      }
       ElMessage.success('已保存')
     } else {
       await createEntity(payload)
@@ -575,6 +791,37 @@ onMounted(async () => {
 .field-title {
   font-size: 13px;
   color: #606266;
+}
+
+.lock-tip {
+  margin-bottom: 10px;
+}
+
+.review-body {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.review-form {
+  background: #f7f8fa;
+  border-radius: 6px;
+  padding: 12px 12px 2px;
+}
+
+.review-form-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 10px;
+}
+
+.review-done {
+  color: #c0c4cc;
 }
 
 .field-empty {

@@ -41,6 +41,8 @@ export interface EntityDetail {
   remark: string | null
   status: number
   fields: FieldItem[]
+  /** 已发布（结构锁定）的字段编码，改结构或删除需先走变更评审 */
+  lockedFields?: string[]
 }
 
 export interface EntityPayload {

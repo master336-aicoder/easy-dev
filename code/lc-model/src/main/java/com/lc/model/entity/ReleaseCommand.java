@@ -11,6 +11,7 @@ public class ReleaseCommand {
     private String tableName;
     private String changeType;
     private String ddlText;
+    private String fieldSnapshot;
     private Long createdBy;
 
     public Long getId() {
@@ -75,6 +76,14 @@ public class ReleaseCommand {
 
     public void setDdlText(String ddlText) {
         this.ddlText = ddlText;
+    }
+
+    public String getFieldSnapshot() {
+        return fieldSnapshot;
+    }
+
+    public void setFieldSnapshot(String fieldSnapshot) {
+        this.fieldSnapshot = fieldSnapshot;
     }
 
     public Long getCreatedBy() {
