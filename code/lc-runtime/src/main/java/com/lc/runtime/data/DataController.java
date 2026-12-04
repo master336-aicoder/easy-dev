@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 /** 运行时动态数据接口：路径按实体 id，业务列由元数据决定。 */
@@ -60,6 +61,46 @@ public class DataController {
     public R<Void> delete(@PathVariable("entityId") Long entityId,
                           @PathVariable("id") Long id) {
         dataService.delete(entityId, id);
+        return R.ok();
+    }
+
+    // ---- 子表（主从明细）：路径里总是带主实体与主行 id，外键只从查询参数给 ----
+
+    @GetMapping("/{entityId}/{id}/sub/{childEntityId}")
+    public R<List<Map<String, Object>>> subList(@PathVariable("entityId") Long entityId,
+                                                @PathVariable("id") Long id,
+                                                @PathVariable("childEntityId") Long childEntityId,
+                                                @RequestParam("foreignKey") String foreignKey) {
+        return R.ok(dataService.subList(entityId, id, childEntityId, foreignKey));
+    }
+
+    @PostMapping("/{entityId}/{id}/sub/{childEntityId}")
+    public R<Long> subCreate(@PathVariable("entityId") Long entityId,
+                             @PathVariable("id") Long id,
+                             @PathVariable("childEntityId") Long childEntityId,
+                             @RequestParam("foreignKey") String foreignKey,
+                             @RequestBody Map<String, Object> body) {
+        return R.ok(dataService.subCreate(entityId, id, childEntityId, foreignKey, body));
+    }
+
+    @PutMapping("/{entityId}/{id}/sub/{childEntityId}/{childId}")
+    public R<Void> subUpdate(@PathVariable("entityId") Long entityId,
+                             @PathVariable("id") Long id,
+                             @PathVariable("childEntityId") Long childEntityId,
+                             @PathVariable("childId") Long childId,
+                             @RequestParam("foreignKey") String foreignKey,
+                             @RequestBody Map<String, Object> body) {
+        dataService.subUpdate(entityId, id, childEntityId, foreignKey, childId, body);
+        return R.ok();
+    }
+
+    @DeleteMapping("/{entityId}/{id}/sub/{childEntityId}/{childId}")
+    public R<Void> subDelete(@PathVariable("entityId") Long entityId,
+                             @PathVariable("id") Long id,
+                             @PathVariable("childEntityId") Long childEntityId,
+                             @PathVariable("childId") Long childId,
+                             @RequestParam("foreignKey") String foreignKey) {
+        dataService.subDelete(entityId, id, childEntityId, foreignKey, childId);
         return R.ok();
     }
 }

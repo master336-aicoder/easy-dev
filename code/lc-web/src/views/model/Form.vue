@@ -84,6 +84,7 @@
             <span class="hint">FormSchema（JSON），字段必须是实体已有字段</span>
             <el-button size="small" @click="formatJson">格式化</el-button>
             <el-button size="small" @click="resetDefault">按实体字段重置</el-button>
+            <el-button size="small" type="primary" plain @click="openSubDialog">插入子表</el-button>
           </div>
           <el-input v-model="schemaText" type="textarea" :rows="22" class="json-input" spellcheck="false" />
           <div v-if="jsonError" class="json-error">{{ jsonError }}</div>
@@ -148,6 +149,38 @@
       </template>
     </el-drawer>
 
+    <el-dialog v-model="subVisible" title="插入子表" width="520px">
+      <el-form :model="subForm" label-width="90px">
+        <el-form-item label="标题">
+          <el-input v-model="subForm.label" placeholder="如 联系人明细" />
+        </el-form-item>
+        <el-form-item label="子实体" required>
+          <el-select v-model="subForm.entityId" style="width: 100%" @change="onSubEntityChange">
+            <el-option
+              v-for="e in subEntities"
+              :key="e.id"
+              :label="e.name + ' (' + e.code + ')'"
+              :value="e.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="外键字段" required>
+          <el-select v-model="subForm.foreignKey" style="width: 100%" placeholder="子实体里指向主表的字段">
+            <el-option v-for="f in subFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="展示列" required>
+          <el-select v-model="subForm.columns" multiple style="width: 100%" placeholder="选择明细列">
+            <el-option v-for="f in subFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="subVisible = false">取消</el-button>
+        <el-button type="primary" @click="insertSubtable">插入</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="previewVisible" title="表单预览" size="820px">
       <form-renderer :schema="previewSchema" :model="previewModel2" />
       <template #footer>
@@ -162,7 +195,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
 import { fetchApps, type AppRow } from '@/api/app'
-import { fetchEntities, type EntityRow } from '@/api/entity'
+import { fetchEntities, fetchEntity, type EntityRow } from '@/api/entity'
 import {
   FORM_MODES,
   createForm,
@@ -225,6 +258,17 @@ interface RuleDraft {
 
 const entityFields = ref<{ code: string; name: string }[]>([])
 const rulesDraft = ref<RuleDraft[]>([])
+
+// 插入子表对话框
+const subVisible = ref(false)
+const subEntities = ref<EntityRow[]>([])
+const subFields = ref<{ code: string; name: string }[]>([])
+const subForm = reactive({
+  label: '明细',
+  entityId: 0,
+  foreignKey: '',
+  columns: [] as string[]
+})
 
 const form = reactive({
   id: 0,
@@ -460,6 +504,63 @@ watch(rulesDraft, () => syncRules(), { deep: true })
 watch(tab, value => {
   if (value === 'rules') loadRulesFromSchema()
 })
+
+// ---- 插入子表节点 ----
+
+async function openSubDialog() {
+  if (!parsedSchema.value) {
+    ElMessage.error('请先修正表单 JSON 语法')
+    return
+  }
+  if (!appId.value) {
+    ElMessage.error('未选择应用')
+    return
+  }
+  subEntities.value = (await fetchEntities(appId.value)).filter(e => e.id !== entityId.value)
+  subForm.label = '明细'
+  subForm.entityId = subEntities.value.length ? subEntities.value[0].id : 0
+  subForm.foreignKey = ''
+  subForm.columns = []
+  await onSubEntityChange()
+  subVisible.value = true
+}
+
+async function onSubEntityChange() {
+  subForm.foreignKey = ''
+  subForm.columns = []
+  subFields.value = []
+  if (!subForm.entityId) return
+  const detail = await fetchEntity(subForm.entityId)
+  subFields.value = (detail.fields || []).map(f => ({ code: f.code, name: f.name }))
+}
+
+function insertSubtable() {
+  const base = parsedSchema.value
+  if (!base) return
+  if (!subForm.entityId || !subForm.foreignKey || !subForm.columns.length) {
+    ElMessage.error('请选择子实体、外键字段与展示列')
+    return
+  }
+  const next = { ...base } as Record<string, unknown>
+  const children = Array.isArray(next.children) ? [...(next.children as unknown[])] : []
+  children.push({
+    type: 'subtable',
+    label: subForm.label || '明细',
+    span: 24,
+    props: {
+      entityId: subForm.entityId,
+      foreignKey: subForm.foreignKey,
+      columns: subForm.columns.map(code => ({
+        field: code,
+        label: subFields.value.find(f => f.code === code)?.name || code
+      }))
+    }
+  })
+  next.children = children
+  schemaText.value = JSON.stringify(next, null, 2)
+  subVisible.value = false
+  ElMessage.success('已插入子表节点，保存后生效')
+}
 
 async function openPreview(row: FormRow) {
   const text = await fetchFormSchema(row.id)

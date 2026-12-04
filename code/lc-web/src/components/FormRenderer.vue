@@ -7,7 +7,40 @@
     class="form-renderer"
   >
     <template v-for="(node, index) in topChildren" :key="index">
-      <div v-if="node.type === 'group'" v-show="visibleOf(node)" class="render-group">
+      <div v-if="node.type === 'subtable'" v-show="visibleOf(node)" class="render-subtable">
+        <div class="group-title">{{ node.label || '明细' }}</div>
+        <div v-if="!parentId" class="sub-tip">保存主表后才能维护明细</div>
+        <template v-else>
+          <el-table :data="subRows[keyOf(node)] || []" border size="small">
+            <el-table-column
+              v-for="col in subColumns(node)"
+              :key="col.field"
+              :label="col.label || col.field"
+              :min-width="col.width || 140"
+            >
+              <template #default="{ row }">
+                <el-input
+                  v-model="row[col.field]"
+                  size="small"
+                  @change="onSubEdit(node, row, col.field)"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" align="center">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeSubRow(node, row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <span class="sub-empty">还没有明细，点下面按钮添加</span>
+            </template>
+          </el-table>
+          <el-button class="sub-add" size="small" type="primary" plain @click="addSubRow(node)">
+            + 新增明细
+          </el-button>
+        </template>
+      </div>
+      <div v-else-if="node.type === 'group'" v-show="visibleOf(node)" class="render-group">
         <div class="group-title">{{ node.title }}</div>
         <el-row :gutter="layout.gutter">
           <el-col v-for="(child, ci) in node.children || []" v-show="visibleOf(child)" :key="ci" :span="spanOf(child)">
@@ -38,8 +71,9 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, ref, watch, type PropType } from 'vue'
-import { ElCol, ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect, ElSwitch, ElDatePicker } from 'element-plus'
+import { ElCol, ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect, ElSwitch, ElDatePicker, ElMessageBox } from 'element-plus'
 import { fetchDictItems } from '@/api/dict'
+import { createSubRow, deleteSubRow, fetchSubRows, updateSubRow } from '@/api/runtime'
 
 interface SchemaNode {
   type: string
@@ -76,6 +110,10 @@ const props = defineProps<{
   schema: Record<string, unknown> | null
   model: Record<string, unknown>
   dicts?: Record<string, { label: string; value: string }[]>
+  /** 主实体 id：子表接口需要它定位父行 */
+  parentEntityId?: number
+  /** 主行 id；新建时为 null，子表只展示提示不可编辑 */
+  parentId?: number | string | null
 }>()
 
 const layout = computed(() => {
@@ -126,6 +164,85 @@ async function loadDicts() {
 
 onMounted(loadDicts)
 watch(() => props.schema, loadDicts)
+
+// ---- 子表（主从明细）：父行已存在时才能读写 ----
+
+const subRows = ref<Record<string, Record<string, unknown>[]>>({})
+
+function subColumns(node: SchemaNode): { field: string; label?: string; width?: number }[] {
+  const cols = node.props?.columns
+  return Array.isArray(cols) ? (cols as { field: string; label?: string; width?: number }[]) : []
+}
+
+function keyOf(node: SchemaNode) {
+  const p = node.props || {}
+  return `${p.entityId || 0}:${String(p.foreignKey || '')}`
+}
+
+function subNodes() {
+  return topChildren.value.filter(n => n.type === 'subtable')
+}
+
+function subArgs(node: SchemaNode) {
+  const p = node.props || {}
+  return {
+    childEntityId: Number(p.entityId || 0),
+    foreignKey: String(p.foreignKey || '')
+  }
+}
+
+async function loadSubRows() {
+  const parentId = props.parentId
+  const parentEntityId = props.parentEntityId
+  if (!parentId || !parentEntityId) {
+    subRows.value = {}
+    return
+  }
+  const next: Record<string, Record<string, unknown>[]> = {}
+  for (const node of subNodes()) {
+    const { childEntityId, foreignKey } = subArgs(node)
+    if (!childEntityId || !foreignKey) continue
+    try {
+      next[keyOf(node)] = await fetchSubRows(parentEntityId, parentId, childEntityId, foreignKey)
+    } catch (e) {
+      next[keyOf(node)] = []
+    }
+  }
+  subRows.value = next
+}
+
+async function addSubRow(node: SchemaNode) {
+  const parentId = props.parentId
+  const parentEntityId = props.parentEntityId
+  const { childEntityId, foreignKey } = subArgs(node)
+  if (!parentId || !parentEntityId || !childEntityId || !foreignKey) return
+  await createSubRow(parentEntityId, parentId, childEntityId, foreignKey, {})
+  await loadSubRows()
+}
+
+async function onSubEdit(node: SchemaNode, row: Record<string, unknown>, field: string) {
+  const parentId = props.parentId
+  const parentEntityId = props.parentEntityId
+  const { childEntityId, foreignKey } = subArgs(node)
+  if (!parentId || !parentEntityId || !row.id) return
+  await updateSubRow(parentEntityId, parentId, childEntityId, row.id as number, foreignKey, {
+    [field]: row[field]
+  })
+}
+
+async function removeSubRow(node: SchemaNode, row: Record<string, unknown>) {
+  const parentId = props.parentId
+  const parentEntityId = props.parentEntityId
+  const { childEntityId, foreignKey } = subArgs(node)
+  if (!parentId || !parentEntityId || !row.id) return
+  await ElMessageBox.confirm('确认删除这条明细？', '提示', { type: 'warning' })
+  await deleteSubRow(parentEntityId, parentId, childEntityId, row.id as number, foreignKey)
+  await loadSubRows()
+}
+
+onMounted(loadSubRows)
+watch(() => props.schema, loadSubRows)
+watch(() => props.parentId, loadSubRows)
 
 function textOf(value: unknown) {
   if (value === null || value === undefined) return ''
@@ -352,6 +469,28 @@ const renderNode = RenderNode
 
 .render-group {
   margin-bottom: 8px;
+}
+
+.render-subtable {
+  margin-bottom: 14px;
+}
+
+.sub-tip {
+  padding: 8px 12px;
+  background: #fdf6ec;
+  color: #b88230;
+  border-radius: 4px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.sub-add {
+  margin-top: 8px;
+}
+
+.sub-empty {
+  color: #909399;
+  font-size: 12px;
 }
 
 .group-title {

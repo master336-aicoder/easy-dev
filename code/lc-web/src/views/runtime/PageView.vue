@@ -81,7 +81,7 @@
           </div>
         </div>
         <div v-if="schema" class="form-body" :style="{ maxWidth: (config.width || 760) + 'px' }">
-          <FormRenderer ref="rendererRef" :schema="schema" :model="model" />
+          <FormRenderer ref="rendererRef" :schema="schema" :model="model" :parent-entity-id="page?.entityId" :parent-id="editingId" />
         </div>
         <el-empty v-else description="该页面还没有绑定可用的表单" />
         <div v-if="schema && config.showFooter !== false" class="form-foot">
@@ -93,7 +93,7 @@
 
     <!-- 新增 / 编辑弹窗（列表页用） -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" :width="(config.width || 760) + 'px'" destroy-on-close>
-      <FormRenderer v-if="dialogSchema" ref="dialogRendererRef" :schema="dialogSchema" :model="formModel" />
+      <FormRenderer v-if="dialogSchema" ref="dialogRendererRef" :schema="dialogSchema" :model="formModel" :parent-entity-id="page?.entityId" :parent-id="editingId" />
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="dialogSaving" @click="saveDialog">保存</el-button>

@@ -456,6 +456,92 @@ public class DataService {
         return seconds * 1_000_000L + (SEQ.getAndIncrement() & 0xFFFFFL);
     }
 
+    /** 子表行列表：只能看得到自己父行下的子行。 */
+    public List<Map<String, Object>> subList(Long parentEntityId, Long parentId,
+                                             Long childEntityId, String foreignKey) {
+        detail(parentEntityId, parentId);
+        Ctx child = context(childEntityId);
+        FieldMeta fk = requireForeign(child, foreignKey);
+        return jdbcTemplate.queryForList(
+                "SELECT " + selectColumns(child) + " FROM " + child.table()
+                        + " WHERE tenant_id = ? AND deleted = 0 AND " + columnOf(fk) + " = ?"
+                        + " ORDER BY id ASC LIMIT 200",
+                UserContext.tenantId(), parentId);
+    }
+
+    /** 新增子表行：外键一律用路径里的父行 id 覆盖，前端传的会被丢弃。 */
+    @Transactional
+    public Long subCreate(Long parentEntityId, Long parentId, Long childEntityId,
+                          String foreignKey, Map<String, Object> values) {
+        detail(parentEntityId, parentId);
+        Ctx child = context(childEntityId);
+        requireForeign(child, foreignKey);
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (values != null) {
+            body.putAll(values);
+        }
+        body.put(foreignKey, parentId);
+        return create(childEntityId, body);
+    }
+
+    /** 修改子表行：先验归属，外键字段不允许改。 */
+    @Transactional
+    public void subUpdate(Long parentEntityId, Long parentId, Long childEntityId,
+                          String foreignKey, Long childId, Map<String, Object> values) {
+        detail(parentEntityId, parentId);
+        Ctx child = context(childEntityId);
+        requireForeign(child, foreignKey);
+        requireChildRow(child, childId, parentId, foreignKey);
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (values != null) {
+            body.putAll(values);
+        }
+        body.remove(foreignKey);
+        body.remove("id");
+        if (body.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "没有可更新的字段");
+        }
+        update(childEntityId, childId, body);
+    }
+
+    /** 删除子表行：同样先验归属，避免跳父行删别人的明细。 */
+    @Transactional
+    public void subDelete(Long parentEntityId, Long parentId, Long childEntityId,
+                          String foreignKey, Long childId) {
+        detail(parentEntityId, parentId);
+        Ctx child = context(childEntityId);
+        requireForeign(child, foreignKey);
+        requireChildRow(child, childId, parentId, foreignKey);
+        delete(childEntityId, childId);
+    }
+
+    /** 外键字段必须是子实体字段，且类型能装得下主表 id。 */
+    private FieldMeta requireForeign(Ctx child, String foreignKey) {
+        if (foreignKey == null || foreignKey.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "未指定外键字段");
+        }
+        FieldMeta fk = child.byCode().get(foreignKey);
+        if (fk == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "外键字段 " + foreignKey + " 不在子实体中");
+        }
+        String type = fk.dataType() == null ? "" : fk.dataType().toUpperCase();
+        if (!NUMERIC_TYPES.contains(type) && !"STRING".equals(type) && !"TEXT".equals(type)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "外键字段类型不支持：" + type);
+        }
+        return fk;
+    }
+
+    private void requireChildRow(Ctx child, Long childId, Long parentId, String foreignKey) {
+        FieldMeta fk = requireForeign(child, foreignKey);
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + child.table() + " WHERE id = ? AND tenant_id = ?"
+                        + " AND deleted = 0 AND " + columnOf(fk) + " = ?",
+                Integer.class, childId, UserContext.tenantId(), parentId);
+        if (count == null || count == 0) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "子表数据不存在");
+        }
+    }
+
     private String selectColumns(Ctx ctx) {
         StringBuilder sb = new StringBuilder("id");
         for (FieldMeta f : ctx.fields()) {

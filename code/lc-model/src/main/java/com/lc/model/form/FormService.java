@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,7 @@ public class FormService {
     public static final Set<String> RULE_OPS = Set.of("eq", "ne", "in", "notnull", "isnull");
     public static final int MAX_RULES = 30;
     public static final int MAX_WHEN = 5;
+    public static final int MAX_SUBTABLE_COLUMNS = 20;
 
     private final FormMapper formMapper;
     private final EntityMapper entityMapper;
@@ -285,7 +287,7 @@ public class FormService {
         if (children == null || !children.isArray()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "表单缺少 children 数组");
         }
-        walk(children, byCode, errors);
+        walk(children, byCode, errors, entityId);
         validateRules(root.get("rules"), byCode, errors);
         if (!errors.isEmpty()) {
             String msg = errors.stream().limit(5).collect(Collectors.joining("；"));
@@ -294,11 +296,15 @@ public class FormService {
         }
     }
 
-    private void walk(JsonNode nodes, Map<String, FieldRow> byCode, List<String> errors) {
+    private void walk(JsonNode nodes, Map<String, FieldRow> byCode, List<String> errors, Long entityId) {
         for (JsonNode node : nodes) {
             String type = node.path("type").asText("");
             if (type.isBlank()) {
                 errors.add("存在缺少 type 的节点");
+            }
+            if ("subtable".equals(type)) {
+                validateSubtable(node, errors, entityId);
+                continue;
             }
             String field = node.path("field").asText("");
             if (!field.isBlank()) {
@@ -320,7 +326,65 @@ public class FormService {
             }
             JsonNode sub = node.get("children");
             if (sub != null && sub.isArray()) {
-                walk(sub, byCode, errors);
+                walk(sub, byCode, errors, entityId);
+            }
+        }
+    }
+
+    /**
+     * 子表节点：props.entityId 指向子实体，foreignKey 是子实体里指向主表的外键字段，columns 是展示列。
+     * 子表节点没有对应的主表字段，因此不走字段归属校验，改为校验子实体与子字段。
+     */
+    private void validateSubtable(JsonNode node, List<String> errors, Long entityId) {
+        String label = node.path("label").asText("子表");
+        JsonNode props = node.get("props");
+        if (props == null || !props.isObject()) {
+            errors.add("子表「" + label + "」缺少 props 配置");
+            return;
+        }
+        long childEntityId = props.path("entityId").asLong(0);
+        if (childEntityId <= 0) {
+            errors.add("子表「" + label + "」未指定子实体");
+            return;
+        }
+        if (entityId != null && childEntityId == entityId) {
+            errors.add("子表「" + label + "」不能指向主实体自身");
+            return;
+        }
+        EntityRow child = entityMapper.findById(UserContext.tenantId(), childEntityId);
+        if (child == null) {
+            errors.add("子表「" + label + "」的子实体不存在");
+            return;
+        }
+        List<FieldRow> childFields = entityMapper.listFields(childEntityId);
+        Map<String, FieldRow> childByCode = new HashMap<>();
+        for (FieldRow f : childFields) {
+            childByCode.put(f.getCode(), f);
+        }
+        String foreignKey = props.path("foreignKey").asText("");
+        if (foreignKey.isBlank()) {
+            errors.add("子表「" + label + "」未指定外键字段");
+        } else if (!childByCode.containsKey(foreignKey)) {
+            errors.add("子表「" + label + "」的外键字段 " + foreignKey + " 不在子实体中");
+        }
+        JsonNode columns = props.get("columns");
+        if (columns == null || !columns.isArray() || columns.size() == 0) {
+            errors.add("子表「" + label + "」至少配置一列");
+            return;
+        }
+        if (columns.size() > MAX_SUBTABLE_COLUMNS) {
+            errors.add("子表「" + label + "」最多 " + MAX_SUBTABLE_COLUMNS + " 列");
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        for (JsonNode col : columns) {
+            String cf = col.path("field").asText("");
+            if (cf.isBlank()) {
+                errors.add("子表「" + label + "」存在缺少 field 的列");
+            } else if (!childByCode.containsKey(cf)) {
+                errors.add("子表「" + label + "」的列 " + cf + " 不在子实体中");
+            } else if (!seen.add(cf)) {
+                errors.add("子表「" + label + "」的列 " + cf + " 重复");
             }
         }
     }
