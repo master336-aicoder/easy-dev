@@ -56,6 +56,22 @@ export interface MenuGrant {
   roleIds: number[]
 }
 
+/** 菜单授权变更 / 管理员越权放行审计行。 */
+export interface MenuGrantLogRow {
+  id: number
+  menuId: number | null
+  pageId: number | null
+  pageCode: string | null
+  pageName: string | null
+  action: string
+  beforeRoleIds: string | null
+  afterRoleIds: string | null
+  operatorId: number | null
+  operatorName: string | null
+  remark: string | null
+  createdAt: string
+}
+
 export interface PagePayload {
   code: string
   name: string
@@ -94,6 +110,14 @@ export function fetchDefaultPageConfig(type: PageType, title = '', withForm = fa
 
 export function fetchMenuGrant(id: number): Promise<MenuGrant> {
   return api.get<MenuGrant>(`/model/page/${id}/menu-grant`)
+}
+
+export function fetchMenuGrantLogs(pageId: number): Promise<MenuGrantLogRow[]> {
+  return api.get<MenuGrantLogRow[]>(`/model/page/${pageId}/menu-grant/logs`)
+}
+
+export function fetchAdminBypassLogs(): Promise<MenuGrantLogRow[]> {
+  return api.get<MenuGrantLogRow[]>('/model/page/admin-bypass/logs')
 }
 
 export function createPage(entityId: number, payload: PagePayload): Promise<number> {

@@ -53,6 +53,18 @@ public class PageController {
         return R.ok(pageService.menuGrant(id));
     }
 
+    /** 菜单授权变更记录（最近 100 条）：授权集合、操作人、时间。 */
+    @GetMapping("/{id}/menu-grant/logs")
+    public R<List<MenuGrantLogRow>> menuGrantLogs(@PathVariable("id") Long id) {
+        return R.ok(pageService.menuGrantLogs(id));
+    }
+
+    /** ADMIN 越权放行记录（最近 100 条）：页面未挂菜单或菜单未授权，管理员直接放行。 */
+    @GetMapping("/admin-bypass/logs")
+    public R<List<MenuGrantLogRow>> adminBypassLogs() {
+        return R.ok(pageService.adminBypassLogs());
+    }
+
     /** 设计器起步用：按页面类型生成一份默认配置，不落库。 */
     @GetMapping("/default-config")
     public R<String> defaultConfig(@RequestParam(value = "type", defaultValue = "LIST") String type,

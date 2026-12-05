@@ -42,12 +42,13 @@ public class PageService {
     private final ViewMapper viewMapper;
     private final FormMapper formMapper;
     private final PageAccessMapper pageAccessMapper;
+    private final MenuGrantLogMapper menuGrantLogMapper;
     private final AdminGuard adminGuard;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public PageService(PageMapper pageMapper, PageMenuMapper pageMenuMapper, EntityMapper entityMapper,
                        ViewMapper viewMapper, FormMapper formMapper, PageAccessMapper pageAccessMapper,
-                       AdminGuard adminGuard) {
+                       MenuGrantLogMapper menuGrantLogMapper, AdminGuard adminGuard) {
         this.pageMapper = pageMapper;
         this.pageMenuMapper = pageMenuMapper;
         this.entityMapper = entityMapper;
@@ -55,6 +56,7 @@ public class PageService {
         this.formMapper = formMapper;
         this.adminGuard = adminGuard;
         this.pageAccessMapper = pageAccessMapper;
+        this.menuGrantLogMapper = menuGrantLogMapper;
     }
 
     public record PageDetail(PageRow page, String configJson) {
@@ -121,17 +123,40 @@ public class PageService {
      */
     private void requirePageAccess(Long tenantId, PageRow row) {
         UserContext.LoginUser user = UserContext.require();
+        Long menuId = pageAccessMapper.findPageMenuId(tenantId, "page_" + row.code());
+        boolean granted = menuId != null && pageAccessMapper.countGranted(user.userId(), menuId) > 0;
         if (user.roles() != null && user.roles().contains("ADMIN")) {
+            if (!granted) {
+                menuGrantLogMapper.insert(tenantId, menuId, row.id(), row.code(), row.name(), "ADMIN_BYPASS",
+                        null, null, user.userId(), user.username(),
+                        menuId == null ? "页面未挂菜单，管理员放行" : "菜单未授权，管理员放行");
+            }
             return;
         }
-        Long menuId = pageAccessMapper.findPageMenuId(tenantId, "page_" + row.code());
         if (menuId == null) {
             throw new BizException(ErrorCode.FORBIDDEN,
                     "页面「" + row.name() + "」还没有挂菜单，暂不能访问；请先在页面设计器里启用菜单并授权角色");
         }
-        if (pageAccessMapper.countGranted(user.userId(), menuId) <= 0) {
+        if (!granted) {
             throw new BizException(ErrorCode.FORBIDDEN, "当前账号的角色没有页面「" + row.name() + "」的访问权限");
         }
+    }
+
+    /** 菜单授权变更记录（最近 100 条）。 */
+    public List<MenuGrantLogRow> menuGrantLogs(Long pageId) {
+        adminGuard.requireAdmin();
+        Long tenantId = UserContext.tenantId();
+        PageRow row = pageMapper.findById(tenantId, pageId);
+        if (row == null) {
+            throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面不存在");
+        }
+        return menuGrantLogMapper.listByPage(tenantId, pageId);
+    }
+
+    /** ADMIN 越权放行记录（最近 100 条）：本应被拒却因管理员身份放行的页面访问。 */
+    public List<MenuGrantLogRow> adminBypassLogs() {
+        adminGuard.requireAdmin();
+        return menuGrantLogMapper.listBypass(UserContext.tenantId());
     }
 
     @Transactional
@@ -175,7 +200,7 @@ public class PageService {
         cmd.setCreatedBy(userId);
         cmd.setUpdatedBy(userId);
         pageMapper.insert(cmd);
-        syncMenu(tenantId, code, cmd.getName(), config, true);
+        syncMenu(tenantId, cmd.getId(), code, cmd.getName(), config, true);
         return cmd.getId();
     }
 
@@ -211,7 +236,7 @@ public class PageService {
         cmd.setRemark(trimToNull(form.remark(), 255, "备注"));
         cmd.setUpdatedBy(userId);
         pageMapper.update(cmd);
-        syncMenu(tenantId, row.code(), cmd.getName(), cmd.getConfigJson(), row.status() != null && row.status() == 1);
+        syncMenu(tenantId, id, row.code(), cmd.getName(), cmd.getConfigJson(), row.status() != null && row.status() == 1);
     }
 
     public void updateStatus(Long id, Integer status) {
@@ -227,7 +252,7 @@ public class PageService {
         pageMapper.updateStatus(tenantId, id, status, userId);
         PageRow row = pageMapper.findById(tenantId, id);
         if (row != null) {
-            syncMenu(tenantId, row.code(), row.name(), pageMapper.findConfig(tenantId, id), status == 1);
+            syncMenu(tenantId, id, row.code(), row.name(), pageMapper.findConfig(tenantId, id), status == 1);
         }
     }
 
@@ -241,7 +266,7 @@ public class PageService {
         }
         String config = pageMapper.findConfig(tenantId, id);
         pageMapper.logicDelete(tenantId, id, userId);
-        syncMenu(tenantId, row.code(), row.name(), config, false);
+        syncMenu(tenantId, id, row.code(), row.name(), config, false);
     }
 
     /** 默认页面配置：列表页给搜索/新增/编辑/删除开关，表单页只给宽度与标签宽度。 */
@@ -270,7 +295,8 @@ public class PageService {
      * 页面挂菜单：配置里 menu.enabled = true 时写入（或更新）一条 PAGE 菜单并授权 ADMIN；
      * 页面停用、删除或关闭挂载时只隐藏菜单，不删行，便于再次启用。
      */
-    private void syncMenu(Long tenantId, String code, String pageName, String configJson, boolean pageEnabled) {
+    private void syncMenu(Long tenantId, Long pageId, String code, String pageName, String configJson,
+                          boolean pageEnabled) {
         JsonNode root = null;
         try {
             if (configJson != null && !configJson.isBlank()) {
@@ -307,6 +333,9 @@ public class PageService {
             cmd.setVisible(visible);
             pageMenuMapper.insert(cmd);
             grantRoles(tenantId, cmd.getId(), roleIds, true);
+            List<Long> after = pageMenuMapper.listRoleIdsByMenu(cmd.getId());
+            writeGrantLog(tenantId, cmd.getId(), pageId, code, pageName, "MENU_CREATE", List.of(), after,
+                    "页面挂菜单并初始化授权");
             return;
         }
 
@@ -321,8 +350,41 @@ public class PageService {
         pageMenuMapper.update(cmd);
         pageMenuMapper.updateVisible(tenantId, existing.id(), visible);
         if (enabled) {
+            List<Long> before = pageMenuMapper.listRoleIdsByMenu(existing.id());
             grantRoles(tenantId, existing.id(), roleIds, true);
+            List<Long> after = pageMenuMapper.listRoleIdsByMenu(existing.id());
+            if (!before.equals(after)) {
+                writeGrantLog(tenantId, existing.id(), pageId, code, pageName, "MENU_GRANT", before, after,
+                        "页面菜单授权变更");
+            }
+        } else if (existing.visible() != null && existing.visible() == 1 && visible == 0) {
+            writeGrantLog(tenantId, existing.id(), pageId, code, pageName, "MENU_HIDE",
+                    pageMenuMapper.listRoleIdsByMenu(existing.id()), null, "页面停用或关闭挂菜单，菜单隐藏");
         }
+    }
+
+    /** 写一条菜单授权审计（角色集合用逗号分隔，空集合写 null）。 */
+    private void writeGrantLog(Long tenantId, Long menuId, Long pageId, String pageCode, String pageName,
+                               String action, List<Long> before, List<Long> after, String remark) {
+        UserContext.LoginUser user = UserContext.get();
+        menuGrantLogMapper.insert(tenantId, menuId, pageId, pageCode, pageName, action,
+                joinIds(before), joinIds(after),
+                user == null ? null : user.userId(),
+                user == null ? null : user.username(), remark);
+    }
+
+    private String joinIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Long id : ids) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(id);
+        }
+        return sb.toString();
     }
 
     /** 读 menu.roleIds：只收正整数，去重，单边上限 50 个。 */

@@ -78,7 +78,98 @@
         </div>
       </el-form>
 
-      <el-tabs v-model="tab" class="designer">
+      <el-tabs v-model="tab" class="designer" @tab-change="onTabChange">
+        <el-tab-pane label="可视化设计" name="design">
+          <div class="drag-designer">
+            <div class="palette">
+              <div class="palette-title">控件</div>
+              <div
+                v-for="p in PALETTE"
+                :key="p.type"
+                class="palette-item"
+                draggable="true"
+                @dragstart="onPaletteDragStart($event, p.type)"
+                @click="addNode(p.type)"
+              >
+                <span class="palette-icon">{{ p.icon }}</span>
+                <span>{{ p.label }}</span>
+              </div>
+              <div class="palette-tip">拖到右侧画布，或直接点击添加</div>
+            </div>
+
+            <div class="canvas"
+                 @dragover.prevent
+                 @drop="onCanvasDrop($event, designNodes.length)">
+              <div v-if="!designNodes.length" class="canvas-empty">
+                还没有字段，从左侧拖入控件，或点「按实体字段重置」
+              </div>
+              <div
+                v-for="(node, index) in designNodes"
+                :key="node.uid"
+                class="node-card"
+                :class="{ active: activeIndex === index, dragging: dragIndex === index }"
+                draggable="true"
+                @dragstart="onNodeDragStart($event, index)"
+                @dragover.prevent
+                @drop.stop="onCanvasDrop($event, index)"
+                @click="activeIndex = index"
+              >
+                <div class="node-main">
+                  <el-tag size="small" type="info">{{ typeLabel(node.type) }}</el-tag>
+                  <span class="node-label">{{ node.label || '(未命名)' }}</span>
+                  <span class="node-field">{{ node.field }}</span>
+                  <span v-if="node.required" class="node-required">必填</span>
+                  <span class="node-span">{{ node.span === 24 ? '整行' : node.span === 12 ? '半行' : node.span + '/24' }}</span>
+                </div>
+                <div class="node-actions">
+                  <el-button link type="primary" size="small" @click.stop="moveNode(index, -1)">上移</el-button>
+                  <el-button link type="primary" size="small" @click.stop="moveNode(index, 1)">下移</el-button>
+                  <el-button link type="danger" size="small" @click.stop="removeNode(index)">删除</el-button>
+                </div>
+              </div>
+            </div>
+
+            <div class="node-props">
+              <div class="palette-title">属性</div>
+              <template v-if="activeNode">
+                <el-form label-width="72px" size="small">
+                  <el-form-item label="标签">
+                    <el-input v-model="activeNode.label" @input="syncDesign" />
+                  </el-form-item>
+                  <el-form-item label="绑定字段">
+                    <el-select v-model="activeNode.field" filterable style="width: 100%" @change="onFieldChange">
+                      <el-option v-for="f in entityFields" :key="f.code" :label="f.name + ' (' + f.code + ')'" :value="f.code" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="控件类型">
+                    <el-select v-model="activeNode.type" style="width: 100%" @change="syncDesign">
+                      <el-option v-for="p in PALETTE.filter(x => x.type !== 'subtable')" :key="p.type" :label="p.label" :value="p.type" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="占宽">
+                    <el-radio-group v-model="activeNode.span" @change="syncDesign">
+                      <el-radio-button :value="12">半行</el-radio-button>
+                      <el-radio-button :value="24">整行</el-radio-button>
+                    </el-radio-group>
+                  </el-form-item>
+                  <el-form-item label="必填">
+                    <el-switch v-model="activeNode.required" @change="syncDesign" />
+                  </el-form-item>
+                  <el-form-item label="占位提示">
+                    <el-input v-model="activeNode.placeholder" placeholder="输入框底纹文字" @input="syncDesign" />
+                  </el-form-item>
+                  <el-form-item v-if="activeNode.type === 'select'" label="字典编码">
+                    <el-input v-model="activeNode.dictCode" placeholder="如 customer_level" @input="syncDesign" />
+                  </el-form-item>
+                </el-form>
+                <div class="props-actions">
+                  <el-button size="small" @click="insertSubtable">插入子表</el-button>
+                </div>
+              </template>
+              <div v-else class="canvas-empty small">选中一个字段查看属性</div>
+            </div>
+          </div>
+        </el-tab-pane>
         <el-tab-pane label="结构配置" name="json">
           <div class="json-bar">
             <span class="hint">FormSchema（JSON），字段必须是实体已有字段</span>
@@ -234,7 +325,7 @@ const loading = ref(false)
 
 const drawerVisible = ref(false)
 const saving = ref(false)
-const tab = ref('json')
+const tab = ref('design')
 const schemaText = ref('')
 const jsonError = ref('')
 
@@ -318,6 +409,215 @@ const parsedSchema = computed<Record<string, unknown> | null>(() => {
   }
 })
 
+/* ------------------------- 可视化拖拽设计 ------------------------- */
+
+interface DesignNode {
+  uid: number
+  type: string
+  field: string
+  label: string
+  span: number
+  required: boolean
+  placeholder: string
+  dictCode: string
+  /** 子表节点原样保留，不参与属性编辑 */
+  raw?: Record<string, unknown>
+}
+
+const PALETTE = [
+  { type: 'input', label: '单行文本', icon: '文' },
+  { type: 'textarea', label: '多行文本', icon: '段' },
+  { type: 'number', label: '数字', icon: '#' },
+  { type: 'amount', label: '金额', icon: '¥' },
+  { type: 'select', label: '下拉选择', icon: '▾' },
+  { type: 'date', label: '日期', icon: '日' },
+  { type: 'datetime', label: '日期时间', icon: '时' },
+  { type: 'switch', label: '开关', icon: '◉' },
+  { type: 'subtable', label: '子表', icon: '田' }
+]
+
+const designNodes = ref<DesignNode[]>([])
+const activeIndex = ref(-1)
+const dragIndex = ref(-1)
+const dragPayload = ref<{ kind: 'new' | 'move'; type?: string; index?: number } | null>(null)
+let uidSeed = 1
+
+const activeNode = computed(() => (activeIndex.value >= 0 ? designNodes.value[activeIndex.value] : null))
+
+function typeLabel(type: string) {
+  return PALETTE.find(p => p.type === type)?.label || type
+}
+
+/** 进入设计页签或切换表单时，从 schemaText 解析出画布节点。 */
+function parseDesign() {
+  designNodes.value = []
+  activeIndex.value = -1
+  let root: Record<string, unknown> | null = null
+  try {
+    root = schemaText.value.trim() ? JSON.parse(schemaText.value) : null
+  } catch (e) {
+    root = null
+  }
+  if (!root) return
+  const groups = Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : []
+  const group = groups.find(g => g && g.type === 'group') || groups[0]
+  const children = group && Array.isArray(group.children) ? (group.children as Record<string, unknown>[]) : groups
+  for (const node of children) {
+    if (!node || typeof node !== 'object') continue
+    const type = String(node.type || 'input')
+    if (type === 'group') continue
+    const props = (node.props || {}) as Record<string, unknown>
+    const validate = Array.isArray(node.validate) ? (node.validate as Record<string, unknown>[]) : []
+    designNodes.value.push({
+      uid: uidSeed++,
+      type,
+      field: String(node.field || ''),
+      label: String(node.label || ''),
+      span: Number(node.span || 12),
+      required: !!validate[0]?.required,
+      placeholder: String(props.placeholder || ''),
+      dictCode: String(props.dictCode || ''),
+      raw: type === 'subtable' ? { ...node } : undefined
+    })
+  }
+}
+
+/** 画布节点回写成 FormSchema，写回 schemaText（保留 layout / rules / 子表节点）。 */
+function syncDesign() {
+  let root: Record<string, unknown>
+  try {
+    root = schemaText.value.trim() ? JSON.parse(schemaText.value) : {}
+  } catch (e) {
+    root = {}
+  }
+  if (!root.schemaVersion) {
+    root = {
+      schemaVersion: '1.0',
+      formId: form.id || 0,
+      code: form.code,
+      entityId: entityId.value || 0,
+      layout: { type: 'grid', gutter: 16, labelWidth: 120, labelPosition: 'right' },
+      children: [],
+      rules: []
+    }
+  }
+  const children = designNodes.value.map(node => {
+    if (node.raw) return node.raw
+    const item: Record<string, unknown> = {
+      type: node.type,
+      field: node.field,
+      label: node.label,
+      span: node.span,
+      props: {} as Record<string, unknown>
+    }
+    const props = item.props as Record<string, unknown>
+    if (node.placeholder) props.placeholder = node.placeholder
+    if (node.type === 'select' && node.dictCode) props.dictCode = node.dictCode
+    item.validate = [{ required: node.required, message: `${node.label || node.field}${node.required ? '不能为空' : '格式不正确'}` }]
+    return item
+  })
+  const groups = Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : []
+  const group = groups.find(g => g && g.type === 'group')
+  if (group) {
+    group.children = children
+  } else {
+    root.children = [{ type: 'group', title: '基本信息', collapsed: false, children }]
+  }
+  schemaText.value = JSON.stringify(root, null, 2)
+  jsonError.value = ''
+}
+
+function onTabChange(name: string | number) {
+  if (name === 'design') {
+    parseDesign()
+  } else if (name === 'json') {
+    syncDesign()
+  } else if (name === 'rules') {
+    syncDesign()
+    loadRulesFromSchema()
+  }
+}
+
+function onPaletteDragStart(event: DragEvent, type: string) {
+  dragPayload.value = { kind: 'new', type }
+  event.dataTransfer?.setData('text/plain', type)
+}
+
+function onNodeDragStart(event: DragEvent, index: number) {
+  dragIndex.value = index
+  dragPayload.value = { kind: 'move', index }
+  event.dataTransfer?.setData('text/plain', String(index))
+}
+
+function onCanvasDrop(event: DragEvent, index: number) {
+  const payload = dragPayload.value
+  dragPayload.value = null
+  dragIndex.value = -1
+  if (!payload) return
+  if (payload.kind === 'move' && typeof payload.index === 'number') {
+    const from = payload.index
+    if (from === index || from + 1 === index) return
+    const [item] = designNodes.value.splice(from, 1)
+    const to = from < index ? index - 1 : index
+    designNodes.value.splice(to, 0, item)
+    activeIndex.value = to
+    syncDesign()
+    return
+  }
+  if (payload.kind === 'new' && payload.type) {
+    insertNode(payload.type, index)
+  }
+}
+
+function addNode(type: string) {
+  insertNode(type, designNodes.value.length)
+}
+
+function insertNode(type: string, index: number) {
+  if (type === 'subtable') {
+    openSubDialog()
+    return
+  }
+  const field = entityFields.value.find(f => f.code && !designNodes.value.some(n => n.field === f.code))
+  const node: DesignNode = {
+    uid: uidSeed++,
+    type,
+    field: field?.code || '',
+    label: field?.name || typeLabel(type),
+    span: 12,
+    required: false,
+    placeholder: field ? `请输入${field.name}` : '',
+    dictCode: ''
+  }
+  designNodes.value.splice(index, 0, node)
+  activeIndex.value = index
+  syncDesign()
+}
+
+function removeNode(index: number) {
+  designNodes.value.splice(index, 1)
+  activeIndex.value = Math.min(activeIndex.value, designNodes.value.length - 1)
+  syncDesign()
+}
+
+function moveNode(index: number, step: number) {
+  const to = index + step
+  if (to < 0 || to >= designNodes.value.length) return
+  const list = designNodes.value
+  const [item] = list.splice(index, 1)
+  list.splice(to, 0, item)
+  activeIndex.value = to
+  syncDesign()
+}
+
+function onFieldChange() {
+  const node = activeNode.value
+  if (!node) return
+  const f = entityFields.value.find(x => x.code === node.field)
+  if (f) node.label = f.name
+  syncDesign()
+}
+
 function modeLabel(mode: string) {
   return FORM_MODES.find(m => m.value === mode)?.label || mode
 }
@@ -366,13 +666,14 @@ async function openCreate() {
   form.mode = 'CREATE'
   schemaText.value = ''
   jsonError.value = ''
-  tab.value = 'json'
+  tab.value = 'design'
   drawerVisible.value = true
   // 让后端按实体字段生成默认 schema：先取一份临时预览
   try {
     const temp = await previewDefaultSchema()
     schemaText.value = temp
     loadRulesFromSchema()
+    parseDesign()
   } catch (e) {
     schemaText.value = ''
   }
@@ -447,7 +748,7 @@ async function openEdit(row: FormRow) {
   form.mode = row.mode
   schemaText.value = detail.schemaJson || ''
   jsonError.value = ''
-  tab.value = 'json'
+  tab.value = 'design'
   drawerVisible.value = true
   try {
     const entityDetail = await fetchEntityDetail()
@@ -459,6 +760,7 @@ async function openEdit(row: FormRow) {
     entityFields.value = []
   }
   loadRulesFromSchema()
+  parseDesign()
 }
 
 /** 把 schema 里的 rules 读进编辑草稿。 */
@@ -649,6 +951,7 @@ function insertSubtable() {
   next.children = children
   schemaText.value = JSON.stringify(next, null, 2)
   subVisible.value = false
+  if (tab.value === 'design') parseDesign()
   ElMessage.success('已插入子表节点，保存后生效')
 }
 
@@ -672,6 +975,7 @@ async function resetDefault() {
   await ElMessageBox.confirm('将按实体当前字段重建表单结构，未保存的修改会丢失', '提示', { type: 'warning' })
   schemaText.value = await previewDefaultSchema()
   loadRulesFromSchema()
+  if (tab.value === 'design') parseDesign()
 }
 
 async function submit() {
@@ -687,6 +991,7 @@ async function submit() {
     ElMessage.error('表单 JSON 有语法错误，请先修正')
     return
   }
+  if (tab.value === 'design') syncDesign()
   saving.value = true
   try {
     const payload = {
@@ -898,5 +1203,143 @@ onMounted(loadApps)
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 可视化拖拽设计 */
+.drag-designer {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 260px;
+  gap: 12px;
+  min-height: 460px;
+}
+
+.palette,
+.node-props {
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  padding: 10px;
+  background: #fafbfc;
+}
+
+.palette-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 8px;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+  font-size: 13px;
+  cursor: grab;
+  user-select: none;
+}
+
+.palette-item:hover {
+  border-color: #409eff;
+  color: #409eff;
+}
+
+.palette-icon {
+  width: 18px;
+  text-align: center;
+  color: #909399;
+}
+
+.palette-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #909399;
+}
+
+.canvas {
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  padding: 10px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 300px;
+}
+
+.canvas-empty {
+  padding: 40px 12px;
+  text-align: center;
+  color: #909399;
+  font-size: 13px;
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
+}
+
+.canvas-empty.small {
+  padding: 20px 8px;
+}
+
+.node-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid #dcdfe6;
+  border-left: 3px solid #c0c4cc;
+  border-radius: 4px;
+  background: #fff;
+  cursor: grab;
+}
+
+.node-card.active {
+  border-color: #409eff;
+  border-left-color: #409eff;
+  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.12);
+}
+
+.node-card.dragging {
+  opacity: 0.5;
+}
+
+.node-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.node-label {
+  font-size: 13px;
+  color: #303133;
+}
+
+.node-field {
+  font-size: 12px;
+  color: #909399;
+}
+
+.node-required {
+  font-size: 12px;
+  color: #f56c6c;
+}
+
+.node-span {
+  font-size: 12px;
+  color: #b1b3b8;
+}
+
+.node-actions {
+  flex: none;
+}
+
+.props-actions {
+  margin-top: 10px;
+  text-align: right;
 }
 </style>

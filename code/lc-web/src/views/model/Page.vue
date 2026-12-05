@@ -129,6 +129,10 @@
                 </el-select>
                 <span class="hint-inline">管理员始终可见；勾选的角色会同步获得上级目录的访问权限</span>
               </el-form-item>
+              <el-form-item label="变更记录">
+                <el-button link type="primary" @click="openGrantLogs">查看授权变更记录</el-button>
+                <span class="hint-inline">保存页面后记录才会更新</span>
+              </el-form-item>
             </template>
             <template v-if="form.type === 'LIST'">
               <el-form-item label="搜索框">
@@ -196,6 +200,28 @@
         <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
       </template>
     </el-drawer>
+
+    <el-drawer v-model="grantLogVisible" title="菜单授权变更记录" size="720px">
+      <div v-loading="grantLogLoading">
+        <el-table :data="grantLogs" border size="small">
+          <el-table-column prop="createdAt" label="时间" width="160" />
+          <el-table-column label="动作" width="110">
+            <template #default="{ row }">
+              <el-tag :type="actionTagType(row.action)" size="small">{{ actionLabel(row.action) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="变更前角色" min-width="140">
+            <template #default="{ row }">{{ roleLabel(row.beforeRoleIds) }}</template>
+          </el-table-column>
+          <el-table-column label="变更后角色" min-width="140">
+            <template #default="{ row }">{{ roleLabel(row.afterRoleIds) }}</template>
+          </el-table-column>
+          <el-table-column prop="operatorName" label="操作人" width="110" />
+          <el-table-column prop="remark" label="说明" min-width="150" show-overflow-tooltip />
+          <template #empty><span class="empty">还没有授权变更记录，保存一次页面菜单后会出现</span></template>
+        </el-table>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -214,14 +240,17 @@ import {
   deletePage,
   fetchDefaultPageConfig,
   fetchMenuGrant,
+  fetchMenuGrantLogs,
   fetchPage,
   fetchPages,
   updatePage,
   updatePageStatus,
+  type MenuGrantLogRow,
   type PageConfig,
   type PageRow,
   type PageType
 } from '@/api/page'
+import { useUserStore } from '@/store/user'
 import FormRenderer from '@/components/FormRenderer.vue'
 
 const apps = ref<AppRow[]>([])
@@ -273,6 +302,60 @@ const menuSort = ref(90)
 const menuTree = ref<MenuNode[]>([])
 const menuRoleIds = ref<number[]>([])
 const roleOptions = ref<RoleOption[]>([])
+
+const userStore = useUserStore()
+const grantLogVisible = ref(false)
+const grantLogLoading = ref(false)
+const grantLogs = ref<MenuGrantLogRow[]>([])
+
+/** 打开当前页面的授权变更记录（只读）。 */
+async function openGrantLogs() {
+  if (!form.id) {
+    ElMessage.info('请先保存页面，再查看授权记录')
+    return
+  }
+  grantLogVisible.value = true
+  grantLogLoading.value = true
+  try {
+    await loadRoles()
+    grantLogs.value = await fetchMenuGrantLogs(form.id)
+  } catch (e) {
+    grantLogs.value = []
+  } finally {
+    grantLogLoading.value = false
+  }
+}
+
+/** 把 "1,2" 形式的角色 id 串翻成角色名，未加载到角色时回退为 id。 */
+function roleLabel(ids: string | null) {
+  if (!ids) return '—'
+  const map = new Map(roleOptions.value.map(r => [String(r.id), r.name]))
+  return ids
+    .split(',')
+    .map(id => map.get(id.trim()) || id.trim())
+    .join('、')
+}
+
+function actionLabel(action: string) {
+  switch (action) {
+    case 'MENU_CREATE':
+      return '挂菜单'
+    case 'MENU_GRANT':
+      return '调整授权'
+    case 'MENU_HIDE':
+      return '菜单隐藏'
+    case 'ADMIN_BYPASS':
+      return '管理员放行'
+    default:
+      return action
+  }
+}
+
+function actionTagType(action: string) {
+  if (action === 'ADMIN_BYPASS') return 'warning'
+  if (action === 'MENU_HIDE') return 'info'
+  return 'success'
+}
 
 /** 只保留目录节点，页面/按钮不能当父级。 */
 function toDirTree(nodes: MenuNode[]): MenuNode[] {
@@ -557,11 +640,13 @@ async function submit() {
     }
     if (form.id) {
       await updatePage(form.id, payload)
-      ElMessage.success(menuEnabled.value ? '已保存，菜单已同步（刷新页面后生效）' : '已保存')
+      ElMessage.success(menuEnabled.value ? '已保存，菜单已同步' : '已保存')
     } else {
       await createPage(entityId.value, payload)
-      ElMessage.success(menuEnabled.value ? '已新建，菜单已同步（刷新页面后生效）' : '已新建')
+      ElMessage.success(menuEnabled.value ? '已新建，菜单已同步' : '已新建')
     }
+    // 授权/菜单变更后即时刷新左侧菜单树，不再要求重新登录
+    await userStore.loadMenus()
     drawerVisible.value = false
     await load()
   } finally {
