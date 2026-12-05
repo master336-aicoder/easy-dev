@@ -97,34 +97,74 @@
               <div class="palette-tip">拖到右侧画布，或直接点击添加</div>
             </div>
 
-            <div class="canvas"
-                 @dragover.prevent
-                 @drop="onCanvasDrop($event, designNodes.length)">
-              <div v-if="!designNodes.length" class="canvas-empty">
-                还没有字段，从左侧拖入控件，或点「按实体字段重置」
+            <div class="canvas">
+              <div class="canvas-bar">
+                <span class="hint">共 {{ designGroups.length }} 个分组 / {{ totalNodes }} 个字段；按 24 栅格显示占宽</span>
+                <el-button size="small" type="primary" plain @click="addGroup">+ 新增分组</el-button>
               </div>
+
               <div
-                v-for="(node, index) in designNodes"
-                :key="node.uid"
-                class="node-card"
-                :class="{ active: activeIndex === index, dragging: dragIndex === index }"
-                draggable="true"
-                @dragstart="onNodeDragStart($event, index)"
-                @dragover.prevent
-                @drop.stop="onCanvasDrop($event, index)"
-                @click="activeIndex = index"
+                v-for="(group, gi) in designGroups"
+                :key="group.uid"
+                class="group-card"
+                :class="{ 'is-active': activeGroup === gi }"
               >
-                <div class="node-main">
-                  <el-tag size="small" type="info">{{ typeLabel(node.type) }}</el-tag>
-                  <span class="node-label">{{ node.label || '(未命名)' }}</span>
-                  <span class="node-field">{{ node.field }}</span>
-                  <span v-if="node.required" class="node-required">必填</span>
-                  <span class="node-span">{{ node.span === 24 ? '整行' : node.span === 12 ? '半行' : node.span + '/24' }}</span>
+                <div class="group-head">
+                  <span class="group-drag" title="拖动可排序（用上移/下移）">▤</span>
+                  <el-input
+                    v-model="group.title"
+                    size="small"
+                    class="group-title-input"
+                    @input="syncDesign"
+                  />
+                  <span class="group-count">{{ group.nodes.length }} 个字段</span>
+                  <el-button link type="primary" size="small" @click.stop="moveGroup(gi, -1)">上移</el-button>
+                  <el-button link type="primary" size="small" @click.stop="moveGroup(gi, 1)">下移</el-button>
+                  <el-button link type="danger" size="small" @click.stop="removeGroup(gi)">删除分组</el-button>
                 </div>
-                <div class="node-actions">
-                  <el-button link type="primary" size="small" @click.stop="moveNode(index, -1)">上移</el-button>
-                  <el-button link type="primary" size="small" @click.stop="moveNode(index, 1)">下移</el-button>
-                  <el-button link type="danger" size="small" @click.stop="removeNode(index)">删除</el-button>
+
+                <div
+                  class="group-body"
+                  @dragover.prevent
+                  @drop="onCanvasDrop($event, gi, group.nodes.length)"
+                >
+                  <div v-if="!group.nodes.length" class="canvas-empty">
+                    还没有字段，从左侧拖入控件，或点下方按钮添加
+                  </div>
+                  <div
+                    v-for="(node, index) in group.nodes"
+                    :key="node.uid"
+                    class="node-card"
+                    :class="{
+                      active: activeGroup === gi && activeIndex === index,
+                      dragging: dragPayload?.kind === 'move' && dragPayload.g === gi && dragIndex === index
+                    }"
+                    :style="{ flexBasis: `calc(${(node.span / 24) * 100}% - 8px)` }"
+                    draggable="true"
+                    @dragstart="onNodeDragStart($event, gi, index)"
+                    @dragover.prevent
+                    @drop.stop="onCanvasDrop($event, gi, index)"
+                    @click="selectNode(gi, index)"
+                  >
+                    <div class="node-main">
+                      <el-tag size="small" type="info">{{ typeLabel(node.type) }}</el-tag>
+                      <span class="node-label">{{ node.label || '(未命名)' }}</span>
+                      <span class="node-field">{{ node.field }}</span>
+                      <span v-if="node.required" class="node-required">必填</span>
+                      <span class="node-span">{{ spanLabel(node.span) }}</span>
+                    </div>
+                    <div class="node-actions">
+                      <el-button link type="primary" size="small" @click.stop="moveNode(gi, index, -1)">上移</el-button>
+                      <el-button link type="primary" size="small" @click.stop="moveNode(gi, index, 1)">下移</el-button>
+                      <el-button link type="danger" size="small" @click.stop="removeNode(gi, index)">删除</el-button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="group-foot">
+                  <el-button link type="primary" size="small" @click.stop="addNodeToGroup(gi, 'input')">+ 单行文本</el-button>
+                  <el-button link type="primary" size="small" @click.stop="addNodeToGroup(gi, 'select')">+ 下拉</el-button>
+                  <el-button link type="primary" size="small" @click.stop="openSubDialog">+ 子表</el-button>
                 </div>
               </div>
             </div>
@@ -147,10 +187,9 @@
                     </el-select>
                   </el-form-item>
                   <el-form-item label="占宽">
-                    <el-radio-group v-model="activeNode.span" @change="syncDesign">
-                      <el-radio-button :value="12">半行</el-radio-button>
-                      <el-radio-button :value="24">整行</el-radio-button>
-                    </el-radio-group>
+                    <el-select v-model="activeNode.span" style="width: 100%" @change="syncDesign">
+                      <el-option v-for="s in SPAN_OPTIONS" :key="s" :label="spanLabel(s)" :value="s" />
+                    </el-select>
                   </el-form-item>
                   <el-form-item label="必填">
                     <el-switch v-model="activeNode.required" @change="syncDesign" />
@@ -436,21 +475,68 @@ const PALETTE = [
   { type: 'subtable', label: '子表', icon: '田' }
 ]
 
-const designNodes = ref<DesignNode[]>([])
+interface DesignGroup {
+  uid: number
+  title: string
+  collapsed: boolean
+  /** 在原始 schema children 里的 group 索引，用于继承额外属性；-1 表示新分组 */
+  rawIndex: number
+  nodes: DesignNode[]
+}
+
+const MAX_GROUPS = 8
+const MAX_FIELDS = 60
+const SPAN_OPTIONS = [6, 8, 12, 16, 18, 24]
+
+const designGroups = ref<DesignGroup[]>([])
+const activeGroup = ref(0)
 const activeIndex = ref(-1)
 const dragIndex = ref(-1)
-const dragPayload = ref<{ kind: 'new' | 'move'; type?: string; index?: number } | null>(null)
+const dragPayload = ref<{ kind: 'new' | 'move'; type?: string; g?: number; n?: number } | null>(null)
 let uidSeed = 1
 
-const activeNode = computed(() => (activeIndex.value >= 0 ? designNodes.value[activeIndex.value] : null))
+const activeGroupObj = computed(() => designGroups.value[activeGroup.value] || null)
+const activeNode = computed(() => {
+  const g = activeGroupObj.value
+  return g && activeIndex.value >= 0 ? g.nodes[activeIndex.value] : null
+})
+const totalNodes = computed(() => designGroups.value.reduce((sum, g) => sum + g.nodes.length, 0))
 
 function typeLabel(type: string) {
   return PALETTE.find(p => p.type === type)?.label || type
 }
 
-/** 进入设计页签或切换表单时，从 schemaText 解析出画布节点。 */
+function spanLabel(span: number) {
+  if (span >= 24) return '整行'
+  if (span === 12) return '半行'
+  return `${span}/24`
+}
+
+function newGroup(title: string, rawIndex = -1): DesignGroup {
+  return { uid: uidSeed++, title, collapsed: false, rawIndex, nodes: [] }
+}
+
+function buildNode(node: Record<string, unknown>): DesignNode {
+  const type = String(node.type || 'input')
+  const props = (node.props || {}) as Record<string, unknown>
+  const validate = Array.isArray(node.validate) ? (node.validate as Record<string, unknown>[]) : []
+  return {
+    uid: uidSeed++,
+    type,
+    field: String(node.field || ''),
+    label: String(node.label || ''),
+    span: Number(node.span || 12),
+    required: !!validate[0]?.required,
+    placeholder: String(props.placeholder || ''),
+    dictCode: String(props.dictCode || ''),
+    raw: type === 'subtable' ? { ...node } : undefined
+  }
+}
+
+/** 进入设计页签或切换表单时，从 schemaText 解析出全部分组与画布节点。 */
 function parseDesign() {
-  designNodes.value = []
+  designGroups.value = []
+  activeGroup.value = 0
   activeIndex.value = -1
   let root: Record<string, unknown> | null = null
   try {
@@ -458,28 +544,30 @@ function parseDesign() {
   } catch (e) {
     root = null
   }
-  if (!root) return
-  const groups = Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : []
-  const group = groups.find(g => g && g.type === 'group') || groups[0]
-  const children = group && Array.isArray(group.children) ? (group.children as Record<string, unknown>[]) : groups
-  for (const node of children) {
-    if (!node || typeof node !== 'object') continue
-    const type = String(node.type || 'input')
-    if (type === 'group') continue
-    const props = (node.props || {}) as Record<string, unknown>
-    const validate = Array.isArray(node.validate) ? (node.validate as Record<string, unknown>[]) : []
-    designNodes.value.push({
+  if (!root) {
+    designGroups.value.push(newGroup('基本信息'))
+    return
+  }
+  const children = Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : []
+  const groupRaws = children.filter(c => c && typeof c === 'object' && c.type === 'group')
+  const loose = children.filter(c => c && typeof c === 'object' && c.type !== 'group')
+  for (let ri = 0; ri < groupRaws.length; ri++) {
+    const g = groupRaws[ri]
+    const kids = Array.isArray(g.children) ? (g.children as Record<string, unknown>[]) : []
+    designGroups.value.push({
       uid: uidSeed++,
-      type,
-      field: String(node.field || ''),
-      label: String(node.label || ''),
-      span: Number(node.span || 12),
-      required: !!validate[0]?.required,
-      placeholder: String(props.placeholder || ''),
-      dictCode: String(props.dictCode || ''),
-      raw: type === 'subtable' ? { ...node } : undefined
+      title: String(g.title || '分组'),
+      collapsed: !!g.collapsed,
+      rawIndex: ri,
+      nodes: kids.filter(c => c && typeof c === 'object' && c.type !== 'group').map(buildNode)
     })
   }
+  if (loose.length) {
+    const basic = newGroup('基本信息')
+    basic.nodes = loose.map(buildNode)
+    designGroups.value.push(basic)
+  }
+  if (!designGroups.value.length) designGroups.value.push(newGroup('基本信息'))
 }
 
 /** 画布节点回写成 FormSchema，写回 schemaText（保留 layout / rules / 子表节点）。 */
@@ -501,7 +589,7 @@ function syncDesign() {
       rules: []
     }
   }
-  const children = designNodes.value.map(node => {
+  const toSchemaNode = (node: DesignNode) => {
     if (node.raw) return node.raw
     const item: Record<string, unknown> = {
       type: node.type,
@@ -515,14 +603,19 @@ function syncDesign() {
     if (node.type === 'select' && node.dictCode) props.dictCode = node.dictCode
     item.validate = [{ required: node.required, message: `${node.label || node.field}${node.required ? '不能为空' : '格式不正确'}` }]
     return item
-  })
-  const groups = Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : []
-  const group = groups.find(g => g && g.type === 'group')
-  if (group) {
-    group.children = children
-  } else {
-    root.children = [{ type: 'group', title: '基本信息', collapsed: false, children }]
   }
+  const rawGroups = (Array.isArray(root.children) ? (root.children as Record<string, unknown>[]) : [])
+    .filter(g => g && typeof g === 'object' && g.type === 'group')
+  // 松散节点在 parseDesign 时已并入「基本信息」组，这里不再重复写回。
+  const filled = designGroups.value.filter(g => g.nodes.length > 0)
+  const source = filled.length ? filled : designGroups.value.slice(0, 1)
+  root.children = source.map((group, gi) => ({
+    ...(group.rawIndex >= 0 && rawGroups[group.rawIndex] ? rawGroups[group.rawIndex] : {}),
+    type: 'group',
+    title: group.title || `分组${gi + 1}`,
+    collapsed: group.collapsed,
+    children: group.nodes.map(toSchemaNode)
+  }))
   schemaText.value = JSON.stringify(root, null, 2)
   jsonError.value = ''
 }
@@ -543,42 +636,60 @@ function onPaletteDragStart(event: DragEvent, type: string) {
   event.dataTransfer?.setData('text/plain', type)
 }
 
-function onNodeDragStart(event: DragEvent, index: number) {
-  dragIndex.value = index
-  dragPayload.value = { kind: 'move', index }
-  event.dataTransfer?.setData('text/plain', String(index))
+function onNodeDragStart(event: DragEvent, gi: number, ni: number) {
+  dragIndex.value = ni
+  dragPayload.value = { kind: 'move', g: gi, n: ni }
+  event.dataTransfer?.setData('text/plain', `${gi}:${ni}`)
 }
 
-function onCanvasDrop(event: DragEvent, index: number) {
+function selectNode(gi: number, ni: number) {
+  activeGroup.value = gi
+  activeIndex.value = ni
+}
+
+function onCanvasDrop(event: DragEvent, gi: number, ni: number) {
   const payload = dragPayload.value
   dragPayload.value = null
   dragIndex.value = -1
   if (!payload) return
-  if (payload.kind === 'move' && typeof payload.index === 'number') {
-    const from = payload.index
-    if (from === index || from + 1 === index) return
-    const [item] = designNodes.value.splice(from, 1)
-    const to = from < index ? index - 1 : index
-    designNodes.value.splice(to, 0, item)
-    activeIndex.value = to
+  const target = designGroups.value[gi]
+  if (!target) return
+  if (payload.kind === 'move' && typeof payload.g === 'number' && typeof payload.n === 'number') {
+    const source = designGroups.value[payload.g]
+    if (!source) return
+    const from = payload.n
+    if (payload.g === gi && (from === ni || from + 1 === ni)) return
+    const [item] = source.nodes.splice(from, 1)
+    const to = payload.g === gi && from < ni ? ni - 1 : ni
+    target.nodes.splice(to, 0, item)
+    selectNode(gi, to)
     syncDesign()
     return
   }
   if (payload.kind === 'new' && payload.type) {
-    insertNode(payload.type, index)
+    insertNode(payload.type, gi, ni)
   }
 }
 
 function addNode(type: string) {
-  insertNode(type, designNodes.value.length)
+  const gi = activeGroupObj.value ? activeGroup.value : 0
+  const group = designGroups.value[gi]
+  insertNode(type, gi, group ? group.nodes.length : 0)
 }
 
-function insertNode(type: string, index: number) {
+function insertNode(type: string, gi: number, ni: number) {
   if (type === 'subtable') {
     openSubDialog()
     return
   }
-  const field = entityFields.value.find(f => f.code && !designNodes.value.some(n => n.field === f.code))
+  const group = designGroups.value[gi]
+  if (!group) return
+  if (totalNodes.value >= MAX_FIELDS) {
+    ElMessage.warning(`一张表单最多 ${MAX_FIELDS} 个字段`)
+    return
+  }
+  const used = designGroups.value.flatMap(g => g.nodes.map(n => n.field))
+  const field = entityFields.value.find(f => f.code && !used.includes(f.code))
   const node: DesignNode = {
     uid: uidSeed++,
     type,
@@ -589,25 +700,77 @@ function insertNode(type: string, index: number) {
     placeholder: field ? `请输入${field.name}` : '',
     dictCode: ''
   }
-  designNodes.value.splice(index, 0, node)
-  activeIndex.value = index
+  group.nodes.splice(ni, 0, node)
+  selectNode(gi, ni)
   syncDesign()
 }
 
-function removeNode(index: number) {
-  designNodes.value.splice(index, 1)
-  activeIndex.value = Math.min(activeIndex.value, designNodes.value.length - 1)
+function removeNode(gi: number, ni: number) {
+  const group = designGroups.value[gi]
+  if (!group) return
+  group.nodes.splice(ni, 1)
+  activeGroup.value = gi
+  activeIndex.value = Math.min(activeIndex.value, group.nodes.length - 1)
   syncDesign()
 }
 
-function moveNode(index: number, step: number) {
-  const to = index + step
-  if (to < 0 || to >= designNodes.value.length) return
-  const list = designNodes.value
-  const [item] = list.splice(index, 1)
-  list.splice(to, 0, item)
-  activeIndex.value = to
+function moveNode(gi: number, ni: number, step: number) {
+  const group = designGroups.value[gi]
+  if (!group) return
+  const to = ni + step
+  if (to < 0 || to >= group.nodes.length) return
+  const [item] = group.nodes.splice(ni, 1)
+  group.nodes.splice(to, 0, item)
+  selectNode(gi, to)
   syncDesign()
+}
+
+function addGroup() {
+  if (designGroups.value.length >= MAX_GROUPS) {
+    ElMessage.warning(`最多 ${MAX_GROUPS} 个分组`)
+    return
+  }
+  designGroups.value.push(newGroup(`分组${designGroups.value.length + 1}`))
+  activeGroup.value = designGroups.value.length - 1
+  activeIndex.value = -1
+  syncDesign()
+}
+
+function removeGroup(gi: number) {
+  if (designGroups.value.length <= 1) {
+    ElMessage.warning('至少保留一个分组')
+    return
+  }
+  const group = designGroups.value[gi]
+  if (group && group.nodes.length) {
+    ElMessageBox.confirm(`分组「${group.title}」下还有 ${group.nodes.length} 个字段，删除会一并移除`, '提示', { type: 'warning' })
+      .then(() => doRemoveGroup(gi))
+      .catch(() => {})
+    return
+  }
+  doRemoveGroup(gi)
+}
+
+function doRemoveGroup(gi: number) {
+  designGroups.value.splice(gi, 1)
+  activeGroup.value = Math.min(activeGroup.value, designGroups.value.length - 1)
+  activeIndex.value = -1
+  syncDesign()
+}
+
+function moveGroup(gi: number, step: number) {
+  const to = gi + step
+  if (to < 0 || to >= designGroups.value.length) return
+  const [item] = designGroups.value.splice(gi, 1)
+  designGroups.value.splice(to, 0, item)
+  activeGroup.value = to
+  syncDesign()
+}
+
+function addNodeToGroup(gi: number, type: string) {
+  const group = designGroups.value[gi]
+  if (!group) return
+  insertNode(type, gi, group.nodes.length)
 }
 
 function onFieldChange() {
@@ -1341,5 +1504,88 @@ onMounted(loadApps)
 .props-actions {
   margin-top: 10px;
   text-align: right;
+}
+
+.canvas-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.group-card {
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.group-card.is-active {
+  border-color: #c6e2ff;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px dashed #e4e7ed;
+  background: #f5f7fa;
+  border-radius: 6px 6px 0 0;
+}
+
+.group-drag {
+  color: #c0c4cc;
+  font-size: 12px;
+  cursor: grab;
+}
+
+.group-title-input {
+  width: 180px;
+}
+
+.group-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: #909399;
+}
+
+.group-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  min-height: 76px;
+}
+
+.group-body .canvas-empty {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 18px 12px;
+}
+
+.group-body .node-card {
+  box-sizing: border-box;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 7px 9px;
+  cursor: grab;
+}
+
+.group-body .node-main {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-body .node-actions {
+  text-align: right;
+}
+
+.group-foot {
+  display: flex;
+  gap: 4px;
+  padding: 0 10px 8px;
 }
 </style>
