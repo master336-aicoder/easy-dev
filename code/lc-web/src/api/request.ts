@@ -39,13 +39,19 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (response: AxiosResponse<ApiResult>) => {
     const body = response.data
+    const silent = (response.config as { silent?: boolean }).silent === true
     if (body.code !== 0) {
-      ElMessage.error(body.message || '请求失败')
-      return Promise.reject(new Error(body.message))
+      if (!silent) {
+        ElMessage.error(body.message || '请求失败')
+      }
+      const err = new Error(body.message || '请求失败') as Error & { code?: number }
+      err.code = body.code
+      return Promise.reject(err)
     }
     return body.data as never
   },
   (error) => {
+    const silent = (error.config as { silent?: boolean } | undefined)?.silent === true
     const status = error.response?.status
     if (status === 401) {
       clearToken()
@@ -53,7 +59,7 @@ http.interceptors.response.use(
         location.hash = '#/login'
       }
       ElMessage.warning('登录已过期，请重新登录')
-    } else {
+    } else if (!silent) {
       const msg = error.response?.data?.message || error.message || '网络异常'
       ElMessage.error(msg)
     }

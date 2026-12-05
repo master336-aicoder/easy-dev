@@ -1,6 +1,14 @@
 <template>
   <div class="page-view">
-    <div v-if="errorText" class="error-box">
+    <div v-if="deniedText" class="denied-box">
+      <el-result icon="warning" title="无权访问该页面" :sub-title="deniedText">
+        <template #extra>
+          <el-button type="primary" @click="goHome">返回首页</el-button>
+          <el-button @click="loadPage">重新检查</el-button>
+        </template>
+      </el-result>
+    </div>
+    <div v-else-if="errorText" class="error-box">
       <el-empty :description="errorText">
         <el-button type="primary" @click="loadPage">重试</el-button>
       </el-empty>
@@ -116,7 +124,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
 import { fetchPageByCode, type PageConfig, type PageRow } from '@/api/page'
@@ -139,6 +147,7 @@ const forms = ref<FormRow[]>([])
 const schema = ref<unknown>(null)
 const dialogSchema = ref<unknown>(null)
 const errorText = ref('')
+const deniedText = ref('')
 
 const rows = ref<Record<string, unknown>[]>([])
 const total = ref(0)
@@ -191,6 +200,11 @@ function filterText(f: { field: string; op: string; value?: string }) {
 }
 
 const code = computed(() => String(route.params.code || ''))
+const router = useRouter()
+
+function goHome(): void {
+  router.push('/home')
+}
 
 interface Column {
   field: string
@@ -259,6 +273,7 @@ function parse(text: string | null | undefined): unknown {
 
 async function loadPage() {
   errorText.value = ''
+  deniedText.value = ''
   page.value = null
   try {
     const detail = await fetchPageByCode(code.value)
@@ -275,6 +290,11 @@ async function loadPage() {
       resetForm()
     }
   } catch (e) {
+    const err = e as { code?: number; message?: string }
+    if (err.code === 20002) {
+      deniedText.value = err.message || '当前账号无权访问该页面'
+      return
+    }
     errorText.value = '页面不存在或已停用'
   }
 }

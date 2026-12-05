@@ -41,17 +41,20 @@ public class PageService {
     private final EntityMapper entityMapper;
     private final ViewMapper viewMapper;
     private final FormMapper formMapper;
+    private final PageAccessMapper pageAccessMapper;
     private final AdminGuard adminGuard;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public PageService(PageMapper pageMapper, PageMenuMapper pageMenuMapper, EntityMapper entityMapper,
-                       ViewMapper viewMapper, FormMapper formMapper, AdminGuard adminGuard) {
+                       ViewMapper viewMapper, FormMapper formMapper, PageAccessMapper pageAccessMapper,
+                       AdminGuard adminGuard) {
         this.pageMapper = pageMapper;
         this.pageMenuMapper = pageMenuMapper;
         this.entityMapper = entityMapper;
         this.viewMapper = viewMapper;
         this.formMapper = formMapper;
         this.adminGuard = adminGuard;
+        this.pageAccessMapper = pageAccessMapper;
     }
 
     public record PageDetail(PageRow page, String configJson) {
@@ -108,7 +111,27 @@ public class PageService {
         if (row.status() == null || row.status() != 1) {
             throw new BizException(ErrorCode.DATA_NOT_FOUND, "页面已停用");
         }
+        requirePageAccess(tenantId, row);
         return new PageDetail(row, pageMapper.findConfig(tenantId, row.id()));
+    }
+
+    /**
+     * 页面访问强校验：ADMIN 直接放行；其余账号要求页面已挂菜单且角色被授权。
+     * 未挂菜单的页面一律拒绝，避免直接输 URL 绕过菜单权限。
+     */
+    private void requirePageAccess(Long tenantId, PageRow row) {
+        UserContext.LoginUser user = UserContext.require();
+        if (user.roles() != null && user.roles().contains("ADMIN")) {
+            return;
+        }
+        Long menuId = pageAccessMapper.findPageMenuId(tenantId, "page_" + row.code());
+        if (menuId == null) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "页面「" + row.name() + "」还没有挂菜单，暂不能访问；请先在页面设计器里启用菜单并授权角色");
+        }
+        if (pageAccessMapper.countGranted(user.userId(), menuId) <= 0) {
+            throw new BizException(ErrorCode.FORBIDDEN, "当前账号的角色没有页面「" + row.name() + "」的访问权限");
+        }
     }
 
     @Transactional
